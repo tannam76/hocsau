@@ -53,7 +53,7 @@ $env:TRAFFIC_REQUIRE_AUTH = "1"
 docker compose up --build
 ```
 
-Image dùng PyTorch bản CPU (nhẹ hơn nhiều so với bản CUDA), chạy bằng user thường, có healthcheck `/api/health`, chỉ lưu dữ liệu trong volume `./uploads`. Thêm `INSTALL_TESSERACT=1` khi build nếu cần OCR biển số. Screen Capture (MSS) không hoạt động trong container vì không có màn hình desktop.
+Image dùng PyTorch bản CPU (nhẹ hơn nhiều so với bản CUDA), chạy bằng user thường, có healthcheck `/api/health`, chỉ lưu dữ liệu trong volume `./uploads`. Screen Capture (MSS) không hoạt động trong container vì không có màn hình desktop.
 
 ## Phân tích video và báo cáo
 
@@ -86,13 +86,33 @@ Nếu iframe cuộn ra ngoài viewport hoặc bị che khuất, frontend tạm b
 
 MSS vẫn là phương án dự phòng khi trình duyệt không hỗ trợ Region Capture. Với player YouTube, vùng chụp mặc định theo toàn bộ iframe; nếu cần chọn thủ công, khoanh vùng livestream trên snapshot và vùng được khóa ngay khi thả chuột. Chỉ nút **Chọn lại vùng** mới mở lại thao tác chọn. Khi trang cuộn hoặc cửa sổ đổi kích thước, frontend đồng bộ vị trí qua `POST /api/screen/region`; nếu iframe khuất, ngoài viewport hoặc vượt khỏi màn hình đã chọn, backend tạm dừng chụp nhưng giữ phiên AI và bộ đếm. Backend bật Windows Per-Monitor DPI Awareness và dùng offset/kích thước vật lý của monitor đã chọn. MSS yêu cầu backend chạy trên desktop có livestream đang hiển thị; backend headless hoặc trên máy khác không thể chụp màn hình trình duyệt người dùng. Các luồng RTSP/HLS, webcam và MP4 hiện có vẫn hoạt động riêng như trước.
 
+**Dock YouTube.** Khi mở một camera YouTube nhúng, player (và khung kết quả YOLO khi đang chạy) được neo cố định ở đáy cửa sổ, cạnh nhau, không trôi khi cuộn trang. Nút **Bỏ ghim / Ghim player** đưa player về vị trí trong trang hoặc neo lại; tự tìm khung MSS luôn ghim lại trước khi dò để player hiện đầy đủ. Mỗi camera YouTube tự dùng mã camera riêng (`yt-<id video>`) nên ROI của camera này không hiện sang camera khác.
+
+**Player giám sát (CCTV).** Player YouTube nhúng dùng `controls=0`, `disablekb=1`, `fs=0`, `rel=0`, `iv_load_policy=3`, `autoplay=1`, `mute=1`; một lớp chắn trong suốt phủ lên player nên rê/nhấn chuột không làm hiện giao diện YouTube hay tạm dừng (nút **TƯƠNG TÁC** mở khóa tạm 20 giây). Giao diện định kỳ gửi lệnh `playVideo` để livestream luôn phát. Nhãn camera, đồng hồ và chỉ số YOLO nằm trên thanh tiêu đề phía trên khung hình, không đè lên video, nên không lọt vào khung hình gửi cho YOLO. Nếu có quyền dùng luồng RTSP/HLS trực tiếp, nhập URL đó ở ô camera IP để backend đọc thẳng khung hình gốc.
+
+**Tự tìm khung YouTube (MSS).** Khi đã mở một camera YouTube nhúng, nút "Tự tìm khung YouTube (MSS)" xác định màn hình và vùng pixel vật lý của player mà không cần khoanh tay: giao diện phủ lần lượt hai lớp màu đánh dấu lên iframe (player nháy màu khoảng nửa giây), backend chụp mọi màn hình qua `POST /api/screen/locate` và tìm hình chữ nhật có màu đó; vùng chỉ được chấp nhận khi thấy ở cả hai màu và khớp kích thước iframe. Sau đó phiên MSS tự bắt đầu và vùng chụp đi theo player khi cuộn/đổi kích thước. Nếu không tìm được (cửa sổ trình duyệt bị che), hộp thoại khoanh vùng thủ công mở ra như trước. Trình duyệt không hỗ trợ Region Capture cũng tự dùng cách này.
+
+## Phát hiện đi ngược chiều
+
+- Vẽ ROI polygon + vector chiều cho phép ở mục Camera rồi **Lưu cấu hình**. Luật này chạy độc lập với vạch đếm và vùng đèn.
+- Hướng thực tế của mỗi track được tính từ lịch sử tọa độ (vector qua tối đa 4 khung gần nhất) và so với vector cho phép bằng cosine similarity.
+- Bốn tham số chỉnh trên giao diện (lưu theo mã camera, gửi kèm mỗi lần phân tích video):
+  - **Confidence** (0.05–0.9, mặc định 0.25): ngưỡng tạo track. Detection điểm thấp hơn chỉ dùng để nối dài track đã có.
+  - **Ngưỡng góc** (95–175°, mặc định 135°): góc lệch từ đó coi là ngược chiều; dải 30° ngay dưới ngưỡng là "cần rà soát".
+  - **Khoảng cách** (0.5–20% đường chéo, mặc định 2%): quãng đường ngược chiều tối thiểu.
+  - **Số frame xác nhận** (3–60, mặc định 6): số khung liên tiếp ngược chiều trước khi ghi nhận.
+- Khi xác nhận: box đỏ + nhãn `WRONG WAY`, lưu ảnh bằng chứng vào `uploads/evidence/<job_id>/` (live: `uploads/evidence/live-<camera>/`) và thêm sự kiện "Đi ngược chiều" vào danh sách vi phạm (cột Video có nút **Ảnh**).
+- **Debug**: video kết quả vẽ thêm vector thực tế, góc lệch/cosine, số frame và quãng đường; kết quả có bảng `direction_debug` nêu lý do từng track trong ROI chưa bị xác nhận.
+- ByteTrack dùng cấu hình riêng (ghép thuần IoU, `match_thresh 0.9`) vì cấu hình mặc định làm rớt xe máy/xe nhỏ ở video FPS thấp. Video tải lên suy luận ở `imgsz 960` (`TRAFFIC_VIDEO_IMGSZ`), nguồn live ở 640 (`TRAFFIC_LIVE_IMGSZ`).
+
+**ROI theo từng video.** Mở hoặc tải một video lên luôn bắt đầu với khung hình trống: ROI chiều, vùng làn và vùng đèn vẽ trên video chỉ dùng cho lần phân tích video đó (request gửi `use_saved_config: false`), không lưu vào cấu hình camera và không mang sang video khác. Cấu hình lưu theo mã camera chỉ dùng cho nguồn live.
+
 ## Cấu hình phát hiện theo dữ liệu riêng
 
 Các khả năng cần model/vùng riêng mặc định không tạo kết quả. Cấu hình biến môi trường trước khi chạy backend:
 
 - `TRAFFIC_YOLO_MODEL`: model weights YOLO chính; mặc định `yolo26n.pt`. Đường dẫn tương đối được phân giải từ thư mục dự án. API báo AI chưa sẵn sàng và trả 503 thay vì để job chạy với weights không tồn tại.
 - `TRAFFIC_HELMET_MODEL`: weights YOLO đã huấn luyện class không đội mũ (tên class nên chứa `no helmet`, `without helmet` hoặc `nohelmet`).
-- `TRAFFIC_PLATE_MODEL`: weights YOLO phát hiện vùng biển số; cần cài Tesseract OCR trên máy. Có thể đặt `TESSERACT_CMD` nếu chương trình không nằm trong PATH.
 - `TRAFFIC_LIGHT_ROI`: vùng đèn tín hiệu chuẩn hóa `[x1,y1,x2,y2]`, ví dụ `[0.42,0.08,0.49,0.18]`. Trong vùng này, bộ xử lý kiểm tra pixel đỏ và ghi nhận xe cắt vạch khi tín hiệu đỏ.
 - `TRAFFIC_LANE_ZONES`: JSON mảng vùng làn với polygon chuẩn hóa và giới hạn loại phương tiện. Ví dụ:
 
@@ -121,8 +141,8 @@ Chạy toàn bộ test backend (logic hướng, pipeline, API, hàng đợi job,
 ## Giới hạn và rà soát
 
 - Đăng nhập chỉ có một tài khoản quản trị. Không mở backend ra mạng không tin cậy khi chưa bật đăng nhập và HTTPS; CORS không thay thế xác thực.
-- Helmet/biển số cần weights tương thích được cung cấp; OCR cần thêm Tesseract. Training cần dataset có nhãn hợp lệ, không tự sinh dữ liệu huấn luyện.
-- Phát hiện đèn đỏ và sai làn phụ thuộc ROI/polygon được cấu hình đúng cho camera. Model COCO mặc định không nhận diện được mũ hoặc ký tự biển số.
+- Phát hiện không đội mũ cần weights tương thích được cung cấp. Training cần dataset có nhãn hợp lệ, không tự sinh dữ liệu huấn luyện.
+- Phát hiện đèn đỏ và sai làn phụ thuộc ROI/polygon được cấu hình đúng cho camera. Model COCO mặc định không nhận diện được mũ bảo hiểm. Chức năng nhận diện biển số đã được gỡ khỏi hệ thống.
 - Kết quả đều là ứng viên hỗ trợ rà soát, có thể sai do che khuất, độ phân giải, góc nhìn, rung camera hoặc cấu hình vùng. Không dùng kết quả chưa xác minh làm căn cứ xử phạt.
 - Player YouTube nhúng không tự gửi khung hình vào backend. Nếu cần phân tích nội dung trên màn hình, chỉ dùng Screen Capture với vùng livestream được phép phân tích; không trích xuất URL nội bộ. Webcam/RTSP do người vận hành kết nối và MP4 vẫn được xử lý như các chế độ riêng.
 - Ultralytics phát hành theo AGPL-3.0 với tùy chọn giấy phép Enterprise; kiểm tra điều kiện giấy phép trước khi phân phối hoặc dùng thương mại.

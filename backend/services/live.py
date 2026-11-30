@@ -9,10 +9,11 @@ from uuid import uuid4
 from fastapi import HTTPException
 
 from ..analysis import LiveTrafficAnalyzer
-from ..config import get_storage
+from ..config import get_storage, settings
 from ..recorder import LiveMp4Recorder
 from ..vision.models import resolve_model_path
-from ..vision.rules import validate_direction_zones
+from .media import evidence_reference
+from ..vision.rules import validate_direction_settings, validate_direction_zones
 
 logger = logging.getLogger("trafficmind")
 
@@ -59,6 +60,49 @@ def resolve_camera_rules(camera_id: str, direction_zones=None, light_roi=None):
     return zones, signal_roi, lane_zones
 
 
+# Mỗi lần lưu cấu hình camera tăng số phiên bản; phiên Screen Capture đang chạy dựa vào đó
+# để áp dụng ROI/vector/tham số mới mà không phải dừng rồi bắt đầu lại.
+CAMERA_CONFIG_REVISIONS: dict[str, int] = {}
+
+
+def bump_camera_config_revision(camera_id: str) -> int:
+    with LIVE_ANALYZERS_LOCK:
+        CAMERA_CONFIG_REVISIONS[camera_id] = CAMERA_CONFIG_REVISIONS.get(camera_id, 0) + 1
+        return CAMERA_CONFIG_REVISIONS[camera_id]
+
+
+def camera_config_revision(camera_id: str) -> int:
+    return CAMERA_CONFIG_REVISIONS.get(camera_id, 0)
+
+
+def apply_saved_camera_config(analyzer, camera_id: str, allowed_direction: str, line_position: float) -> None:
+    """Áp dụng cấu hình đã lưu của camera cho một analyzer đang chạy (giữ nguyên model)."""
+    zones, signal_roi, lane_zones = resolve_camera_rules(camera_id)
+    analyzer.update_config(
+        allowed_direction,
+        line_position,
+        direction_zones=zones,
+        light_roi=signal_roi,
+        lane_zones=lane_zones,
+        direction_settings=resolve_direction_settings(camera_id),
+    )
+
+
+def resolve_direction_settings(camera_id: str, direction_settings=None) -> dict:
+    """Tham số ngược chiều: ưu tiên request, sau đó cấu hình đã lưu của camera, cuối cùng mặc định."""
+    if direction_settings is None:
+        direction_settings = load_camera_config(camera_id).get("direction_settings")
+    try:
+        return validate_direction_settings(direction_settings)
+    except ValueError:
+        # Cấu hình đã lưu bị hỏng: dùng mặc định thay vì làm sập luồng live.
+        return validate_direction_settings(None)
+
+
+def live_evidence_dir(camera_id: str):
+    return settings.uploads_dir / "evidence" / f"live-{camera_id}"
+
+
 def persist_live_events(
     camera_id: str,
     source_name: str,
@@ -72,6 +116,8 @@ def persist_live_events(
     prepared = []
     for event in events:
         event = dict(event)
+        if "evidence_image" in event:
+            event["evidence_image"] = evidence_reference(event["evidence_image"])
         offset = recorder.offset_seconds(event.get("detected_ts")) if recorder else None
         if offset is not None:
             # time_seconds của sự kiện live = vị trí trong video ghi lại.
@@ -95,7 +141,10 @@ def get_live_analyzer(
     line_position=0.6,
 ):
     zones, signal_roi, lane_zones = resolve_camera_rules(camera_id, direction_zones, light_roi)
-    signature = json.dumps([zones, signal_roi, lane_zones, allowed_direction, line_position], sort_keys=True)
+    direction_settings = resolve_direction_settings(camera_id)
+    signature = json.dumps(
+        [zones, signal_roi, lane_zones, allowed_direction, line_position, direction_settings], sort_keys=True,
+    )
     with LIVE_ANALYZERS_LOCK:
         cached = LIVE_ANALYZERS.get(camera_id)
         if cached is None:
@@ -105,6 +154,8 @@ def get_live_analyzer(
                 direction_zones=zones,
                 light_roi=signal_roi,
                 lane_zones=lane_zones,
+                direction_settings=direction_settings,
+                evidence_dir=live_evidence_dir(camera_id),
             )
             LIVE_ANALYZERS[camera_id] = (signature, analyzer, Lock())
         elif cached[0] != signature:
@@ -117,6 +168,7 @@ def get_live_analyzer(
                     direction_zones=zones,
                     light_roi=signal_roi,
                     lane_zones=lane_zones,
+                    direction_settings=direction_settings,
                 )
             LIVE_ANALYZERS[camera_id] = (signature, analyzer, analyzer_lock)
         return LIVE_ANALYZERS[camera_id][1], LIVE_ANALYZERS[camera_id][2]

@@ -33,7 +33,7 @@ _SHARED_MODELS_LOCK = threading.Lock()
 def load_shared_model(model_path: str):
     """Load a predict-only model once per process and return it with its lock.
 
-    Only use this for models called with ``predict`` (helmet, plate). Detector
+    Only use this for models called with ``predict`` (helmet). Detector
     models used with ``track(persist=True)`` keep tracker state on the model and
     must stay one instance per stream.
     """

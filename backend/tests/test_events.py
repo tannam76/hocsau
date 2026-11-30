@@ -58,15 +58,18 @@ class EventsApiTests(EventsTestBase):
             session_id="s1",
         )
         page = self.client.get("/api/events", params={"size": 2}).json()
-        self.assertEqual(page["total"], 4)
+        self.assertEqual(page["total"], 3)  # dòng "Nhận diện biển số" cũ không còn được liệt kê
         self.assertEqual(page["pages"], 2)
         self.assertEqual(len(page["items"]), 2)
         self.assertEqual(page["items"][0]["source_type"], "webcam")  # mới nhất trước
 
         red = self.client.get("/api/events", params={"type": "Vượt đèn đỏ"}).json()
         self.assertEqual([item["original_type"] for item in red["items"]], ["Vượt đèn đỏ"])
-        searched = self.client.get("/api/events", params={"q": "43A"}).json()
-        self.assertEqual(searched["items"][0]["plate"], "43A12345")
+        # Tính năng biển số đã gỡ: không tìm theo biển số, không trả trường plate.
+        self.assertEqual(self.client.get("/api/events", params={"q": "43A"}).json()["total"], 0)
+        searched = self.client.get("/api/events", params={"q": "Webcam"}).json()
+        self.assertEqual(searched["total"], 1)
+        self.assertNotIn("plate", searched["items"][0])
 
     def test_legacy_wrong_way_is_marked_for_reanalysis(self):
         self.save_run()
@@ -135,7 +138,8 @@ class EventsApiTests(EventsTestBase):
         workbook = load_workbook(io.BytesIO(response.content))
         rows = list(workbook["Su kien"].values)
         self.assertIn("Trạng thái rà soát", rows[0])
-        self.assertEqual(len(rows), 4)
+        self.assertEqual(len(rows), 3)  # tiêu đề + 2 sự kiện (dòng biển số cũ bị ẩn)
+        self.assertNotIn("Biển số", rows[0])
         self.assertIn("Chờ rà soát", rows[1])
 
 
@@ -253,7 +257,7 @@ class VideoManagementTests(EventsTestBase):
         output.write_bytes(b"annotated")
         self.storage.save_analysis_job("job-del", video["id"], "completed", progress=100, output_path=str(output))
         self.save_run(job_id="job-del", video_id=video["id"])
-        self.assertEqual(self.client.get("/api/events").json()["total"], 3)
+        self.assertEqual(self.client.get("/api/events").json()["total"], 2)
 
         response = self.client.delete(f"/api/videos/{video['id']}")
         self.assertEqual(response.status_code, 200)

@@ -12,7 +12,7 @@ from typing import Callable
 import imageio_ffmpeg
 
 from .vision.models import load_shared_model, load_yolo_model, resolve_model_path  # noqa: F401
-from .vision.pipeline import TrafficPipeline, load_optional_models
+from .vision.pipeline import TrafficPipeline, configured_image_size, load_optional_models
 from .vision.rules import (  # noqa: F401
     DIRECTIONS,
     VEHICLE_CLASSES,
@@ -35,6 +35,7 @@ class LiveTrafficAnalyzer(TrafficPipeline):
         lane_zones=None, **kwargs,
     ):
         super().__init__(allowed_direction, line_position, direction_zones, light_roi, lane_zones, **kwargs)
+
 
 
 def analyze_video(
@@ -75,6 +76,12 @@ def analyze_video(
             optional_models=optional_models if optional_models is not None else load_optional_models(),
             video_fps=fps,
             max_events=None,
+            direction_settings=config.get("direction_settings"),
+            debug=bool(config.get("debug")),
+            red_light_both_directions=bool(config.get("red_light_both_directions")),
+            evidence_dir=config.get("evidence_dir"),
+            # Phân tích video chạy nền nên ưu tiên độ chính xác cho xe máy/xe nhỏ.
+            image_size=configured_image_size("TRAFFIC_VIDEO_IMGSZ", 960),
         )
     except Exception:
         capture.release()

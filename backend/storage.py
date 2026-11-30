@@ -9,6 +9,8 @@ from typing import Any
 _INITIALIZED_DATABASES: set[str] = set()
 _INITIALIZE_LOCK = Lock()
 
+# Tính năng nhận diện biển số đã bị gỡ. Hằng số chỉ còn dùng để ẩn các dòng cũ trong DB;
+# cột `plate` được giữ nguyên (không xóa dữ liệu cũ) nhưng không còn được ghi hay hiển thị.
 PLATE_EVENT = "Nhận diện biển số"
 WRONG_WAY_EVENT = "Đi ngược chiều"
 RUN_SOURCE_TYPES = ("upload", "gradio")
@@ -299,6 +301,11 @@ class SQLiteStorage:
                         "CREATE INDEX IF NOT EXISTS idx_uploaded_videos_sha256 ON uploaded_videos(sha256)",
                     ],
                 )
+                self._apply_migration(
+                    connection,
+                    9,
+                    ["ALTER TABLE camera_configs ADD COLUMN direction_settings_json TEXT"],
+                )
 
     @staticmethod
     def _apply_migration(connection, version: int, statements: list) -> None:
@@ -345,8 +352,8 @@ class SQLiteStorage:
         self._ensure_initialized()
         with closing(self.connect()) as connection:
             row = connection.execute(
-                "SELECT direction_zones_json, light_roi_json, updated_at, lane_zones_json "
-                "FROM camera_configs WHERE camera_id = ?",
+                "SELECT direction_zones_json, light_roi_json, updated_at, lane_zones_json, "
+                "direction_settings_json FROM camera_configs WHERE camera_id = ?",
                 (camera_id,),
             ).fetchone()
         if row is None:
@@ -355,6 +362,7 @@ class SQLiteStorage:
                 "direction_zones": [],
                 "light_roi": None,
                 "lane_zones": [],
+                "direction_settings": None,
                 "updated_at": None,
             }
         direction_zones = self._decode_json_list(row[0])
@@ -366,8 +374,17 @@ class SQLiteStorage:
             "direction_zones": direction_zones,
             "light_roi": light_roi,
             "lane_zones": self._decode_json_list(row[3]) or [],
+            "direction_settings": self._decode_json_dict(row[4]),
             "updated_at": row[2],
         }
+
+    @staticmethod
+    def _decode_json_dict(value):
+        try:
+            decoded = json.loads(value) if value else None
+        except (json.JSONDecodeError, TypeError):
+            return None
+        return decoded if isinstance(decoded, dict) else None
 
     @staticmethod
     def _decode_json_list(value):
@@ -388,26 +405,31 @@ class SQLiteStorage:
         light_roi: list[float] | None,
         updated_at: str,
         lane_zones: list[dict] | None = None,
+        direction_settings: dict | None = None,
     ) -> None:
-        """lane_zones=None giữ nguyên vùng làn đã lưu (giao diện cũ không gửi trường này)."""
+        """lane_zones / direction_settings = None giữ nguyên giá trị đã lưu."""
         self._ensure_initialized()
         with closing(self.connect()) as connection:
             with connection:
                 connection.execute(
                     """INSERT INTO camera_configs
-                    (camera_id, direction_zones_json, light_roi_json, updated_at, lane_zones_json)
-                    VALUES (?, ?, ?, ?, ?)
+                    (camera_id, direction_zones_json, light_roi_json, updated_at, lane_zones_json,
+                     direction_settings_json)
+                    VALUES (?, ?, ?, ?, ?, ?)
                     ON CONFLICT(camera_id) DO UPDATE SET
                         direction_zones_json = excluded.direction_zones_json,
                         light_roi_json = excluded.light_roi_json,
                         updated_at = excluded.updated_at,
-                        lane_zones_json = COALESCE(excluded.lane_zones_json, camera_configs.lane_zones_json)""",
+                        lane_zones_json = COALESCE(excluded.lane_zones_json, camera_configs.lane_zones_json),
+                        direction_settings_json = COALESCE(
+                            excluded.direction_settings_json, camera_configs.direction_settings_json)""",
                     (
                         camera_id,
                         json.dumps(direction_zones, ensure_ascii=False),
                         json.dumps(light_roi) if light_roi is not None else None,
                         updated_at,
                         json.dumps(lane_zones, ensure_ascii=False) if lane_zones is not None else None,
+                        json.dumps(direction_settings) if direction_settings is not None else None,
                     ),
                 )
 
@@ -640,7 +662,7 @@ class SQLiteStorage:
         size: int | None = 50,
     ) -> tuple[list[dict[str, Any]], int]:
         self._ensure_initialized()
-        conditions, parameters = [], []
+        conditions, parameters = ["event_type != ?"], [PLATE_EVENT]
         for column, value in (
             ("event_type", event_type),
             ("camera_id", camera_id),
@@ -660,8 +682,8 @@ class SQLiteStorage:
             conditions.append("detected_at <= ?")
             parameters.append(date_to)
         if search:
-            conditions.append("(plate LIKE ? OR source_name LIKE ? OR vehicle LIKE ? OR event_type LIKE ?)")
-            parameters.extend([f"%{search}%"] * 4)
+            conditions.append("(source_name LIKE ? OR vehicle LIKE ? OR event_type LIKE ?)")
+            parameters.extend([f"%{search}%"] * 3)
         where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
         with closing(self.connect()) as connection:
             total = connection.execute(f"SELECT COUNT(*) FROM events {where}", parameters).fetchone()[0]

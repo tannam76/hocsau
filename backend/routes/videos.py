@@ -1,6 +1,8 @@
 """Tải video lên, chạy phân tích (hàng đợi job), trạng thái, hủy và video kết quả."""
 import hashlib
 import os
+import re
+import shutil
 from pathlib import Path
 from uuid import uuid4
 
@@ -10,7 +12,9 @@ from fastapi.responses import FileResponse
 from ..config import MAX_UPLOAD_BYTES, VIDEO_EXTENSIONS, get_storage, settings
 from ..schemas import AnalysisRequest
 from ..security import require_api_authorization
-from ..services.jobs import ANALYSIS_JOBS, JOB_QUEUE, analysis_output_path, queue_analysis_job
+from ..services.jobs import (
+    ANALYSIS_JOBS, JOB_QUEUE, analysis_evidence_dir, analysis_output_path, queue_analysis_job,
+)
 from ..services.live import ai_runtime_available, require_ai_runtime
 from ..services.media import file_inside_uploads, find_video
 
@@ -99,6 +103,9 @@ def delete_video(video_id: str):
     removed_files = []
     for path_value in storage.delete_video_records(video_id):
         path = file_inside_uploads(path_value)
+        if path is not None and path.stem.endswith("-annotated"):
+            # Ảnh bằng chứng của lần phân tích đó cũng bị xóa theo video.
+            shutil.rmtree(settings.uploads_dir / "evidence" / path.stem[: -len("-annotated")], ignore_errors=True)
         if path is not None and path.is_file():
             path.unlink()
             removed_files.append(path.name)
@@ -114,6 +121,32 @@ def uploaded_video_file(video_id: str):
     if path is None:
         raise HTTPException(status_code=404, detail="Không tìm thấy video gốc đã tải lên.")
     return FileResponse(path, media_type="video/mp4")
+
+
+@router.post("/api/videos/{video_id}/detect-light")
+def detect_light(video_id: str):
+    """Tự tìm vùng đèn đỏ của video (YOLO nhận cột đèn + màu đỏ theo thời gian)."""
+    require_ai_runtime()
+    source_path = find_video(video_id)
+    if source_path is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy video đã tải lên.")
+    import cv2
+    import numpy as np
+
+    from ..vision.light_locator import detect_light_boxes, locate_light_roi, sample_video_frames
+    from ..vision.models import detect_device, load_shared_model
+
+    frames = sample_video_frames(source_path, cv2)
+    if not frames:
+        raise HTTPException(status_code=422, detail="Không đọc được khung hình nào từ video.")
+    model, lock = load_shared_model(os.getenv("TRAFFIC_YOLO_MODEL", "yolo26n.pt"))
+    found = locate_light_roi(frames, detect_light_boxes(frames, model, lock, detect_device()[0]), cv2, np)
+    if found is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Không tìm thấy đèn tín hiệu đủ rõ trong video. Hãy khoanh vùng đèn bằng tay.",
+        )
+    return found
 
 
 @router.post("/api/videos/{video_id}/analyze", status_code=202)
@@ -160,6 +193,17 @@ def cancel_analysis(job_id: str):
         return {"job_id": job_id, "status": job["status"], "cancelled": False}
     cancelled = JOB_QUEUE.cancel(job_id)
     return {"job_id": job_id, "status": "cancelling" if cancelled else job.get("status"), "cancelled": cancelled}
+
+
+@router.get("/api/analysis/{job_id}/evidence/{filename}")
+def analysis_evidence(job_id: str, filename: str):
+    """Ảnh bằng chứng (khung hình có box đỏ) của một vi phạm trong lần phân tích."""
+    path = None
+    if re.fullmatch(r"[A-Za-z0-9._-]+\.jpg", filename) and re.fullmatch(r"[A-Za-z0-9-]{1,64}", job_id):
+        path = file_inside_uploads(str(analysis_evidence_dir(job_id) / filename))
+    if path is None or not path.is_file():
+        raise HTTPException(status_code=404, detail="Không tìm thấy ảnh bằng chứng.")
+    return FileResponse(path, media_type="image/jpeg")
 
 
 @router.get("/api/analysis/{job_id}/video")

@@ -41,7 +41,9 @@ class DirectionRuleTrackerTests(unittest.TestCase):
         ]
         self.assertIn("violation", states)
         self.assertEqual(tracker.confirmed_tracks, {7})
-        self.assertEqual(states.count("violation"), 7)
+        # Xác nhận sau đúng confirm_frames bước ngược chiều liên tiếp (mặc định 6), rồi giữ nguyên.
+        self.assertEqual(states.index("violation"), tracker.confirm_frames)
+        self.assertEqual(states.count("violation"), len(states) - tracker.confirm_frames)
 
     def test_stationary_track_is_not_flagged(self):
         tracker = build_tracker()

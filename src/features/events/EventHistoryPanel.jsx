@@ -1,9 +1,9 @@
 import {
-  Check, ChevronLeft, ChevronRight, Download, Ellipsis, Filter, Play, Search, ShieldCheck, SlidersHorizontal,
+  Check, ChevronLeft, ChevronRight, Download, Ellipsis, Filter, Image as ImageIcon, Play, Search, ShieldCheck, SlidersHorizontal,
   TrafficCone, X,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { apiFetch } from '../../api.js';
+import { apiFetch, apiMediaUrl } from '../../api.js';
 
 const PAGE_SIZE = 25;
 const REVIEW_LABELS = { pending: 'Chờ rà soát', confirmed: 'Đã xác nhận', rejected: 'Đã bác bỏ' };
@@ -83,21 +83,20 @@ export default function EventHistoryPanel({
       <div className="table-heading">
         <div><h2>Lịch sử sự kiện</h2><p>Sự kiện live và video phân tích đã lưu</p></div>
         <div className="table-tools">
-          <label className="search-box"><Search size={16} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Tìm biển số, camera..." aria-label="Tìm kiếm sự kiện" />{search && <button aria-label="Xóa tìm kiếm" onClick={() => setSearch('')}><X size={14} /></button>}</label>
+          <label className="search-box"><Search size={16} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Tìm camera, loại xe..." aria-label="Tìm kiếm sự kiện" />{search && <button aria-label="Xóa tìm kiếm" onClick={() => setSearch('')}><X size={14} /></button>}</label>
           <label className="filter-box"><Filter size={15} /><select value={typeFilter} onChange={(event) => setTypeFilter(event.target.value)} aria-label="Lọc loại sự kiện"><option value="">Tất cả sự kiện</option>{eventTypes.map((type) => <option key={type} value={type}>{type}</option>)}</select><SlidersHorizontal size={14} /></label>
           <label className="filter-box"><ShieldCheck size={15} /><select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)} aria-label="Lọc trạng thái rà soát"><option value="">Mọi trạng thái</option><option value="pending">Chờ rà soát</option><option value="confirmed">Đã xác nhận</option><option value="rejected">Đã bác bỏ</option></select></label>
         </div>
       </div>
       <div className="table-scroll">
         <table>
-          <thead><tr><th>MÃ SỰ KIỆN</th><th>PHƯƠNG TIỆN</th><th>BIỂN SỐ</th><th>LOẠI SỰ KIỆN</th><th>VIDEO</th><th>THỜI GIAN</th><th>RÀ SOÁT</th><th></th></tr></thead>
+          <thead><tr><th>MÃ SỰ KIỆN</th><th>PHƯƠNG TIỆN</th><th>LOẠI SỰ KIỆN</th><th>VIDEO</th><th>THỜI GIAN</th><th>RÀ SOÁT</th><th></th></tr></thead>
           <tbody>{items.map((item) => (
             <tr key={item.event_id}>
               <td className="event-id">{item.id}</td>
               <td><span className="vehicle-cell"><span className={`vehicle-mark ${item.color}`}><TrafficCone size={14} /></span>{item.vehicle}</span></td>
-              <td className="plate-cell">{item.plate}</td>
               <td><span className={`violation-pill ${item.color}`}><span />{item.type}</span></td>
-              <td className="camera-cell"><button type="button" className="video-link" disabled={!item.video_url} title={item.video_url ? 'Mở video tại thời điểm sự kiện' : 'Video không còn trong thư mục lưu trữ'} onClick={() => onOpenVideo(item)}>{item.camera} {item.video_url && <Play size={12} />}</button></td>
+              <td className="camera-cell"><button type="button" className="video-link" disabled={!item.video_url} title={item.video_url ? 'Mở video tại thời điểm sự kiện' : 'Video không còn trong thư mục lưu trữ'} onClick={() => onOpenVideo(item)}>{item.camera} {item.video_url && <Play size={12} />}</button>{item.evidence_url && <a className="evidence-link" href={apiMediaUrl(item.evidence_url)} target="_blank" rel="noreferrer" title="Mở ảnh bằng chứng (khung hình có box đỏ)"><ImageIcon size={12} /> Ảnh</a>}</td>
               <td className="time-cell">{item.time}</td>
               <td className="review-cell">
                 <span className={`review-status review-${item.review_status}`}>{REVIEW_LABELS[item.review_status] || item.review_status}</span>

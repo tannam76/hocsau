@@ -19,13 +19,24 @@ import MetricCard from './components/MetricCard.jsx';
 import EventHistoryPanel from './features/events/EventHistoryPanel.jsx';
 import EventVideoModal from './features/events/EventVideoModal.jsx';
 import VideoLibraryPanel from './features/videos/VideoLibraryPanel.jsx';
+import DirectionDebugTable from './features/direction/DirectionDebugTable.jsx';
+import DirectionSettingsPanel from './features/direction/DirectionSettingsPanel.jsx';
+import RoiOverlay from './features/direction/RoiOverlay.jsx';
+import CctvBar from './features/camera/CctvBar.jsx';
+import { YOUTUBE_ORIGIN, youtubeCommand, youtubeEmbedUrl } from './features/camera/youtubeEmbed.js';
+import { zoneIsValid } from './features/direction/roiGeometry.js';
+import {
+  DEFAULT_DIRECTION_SETTINGS, closePolygon, normalizeDirectionSettings, zonesForRequest,
+} from './features/direction/directionSettings.js';
 import useLiveHistory from './hooks/useLiveHistory.js';
 import {
-  CAMERA_ID_PATTERN, LANE_CLASS_OPTIONS, eventColors, navItems, publicCameraSources,
+  CAMERA_ID_PATTERN, LANE_CLASS_OPTIONS, cameraIdForSource, eventColors, navItems, publicCameraSources,
 } from './constants.js';
 import {
-  getElementLayout, getVideoContentRect, isElementFullyVisible, waitForScreenCaptureReady, waitForWebSocketOpen,
+  getElementLayout, getVideoContentRect, isElementFullyVisible, waitForPaint, waitForScreenCaptureReady,
+  waitForWebSocketOpen,
 } from './utils/dom.js';
+import { MARKER_COLORS, pickMarkerRegion } from './features/screen/autoLocate.js';
 
 function App({ auth = null }) {
   const [activeNav, setActiveNav] = useState('Tổng quan');
@@ -39,11 +50,15 @@ function App({ auth = null }) {
   const [lightRoi, setLightRoi] = useState(null);
   const [lightRoiSelecting, setLightRoiSelecting] = useState(false);
   const [lightRoiDraft, setLightRoiDraft] = useState(null);
+  const [lightRoiDetecting, setLightRoiDetecting] = useState(false);
+  const [redLightBothDirections, setRedLightBothDirections] = useState(false);
   const [cameraId, setCameraId] = useState('camera-01');
   const [directionZones, setDirectionZones] = useState([]);
   const [directionDrawStage, setDirectionDrawStage] = useState('');
   const [directionZoneName, setDirectionZoneName] = useState('Làn 1');
   const [directionDraft, setDirectionDraft] = useState({ polygon: [], directionStart: null, directionEnd: null });
+  const [directionSettings, setDirectionSettings] = useState({ ...DEFAULT_DIRECTION_SETTINGS });
+  const [directionDebug, setDirectionDebug] = useState(false);
   const [laneZones, setLaneZones] = useState([]);
   const [laneName, setLaneName] = useState('Làn xe máy');
   const [laneClasses, setLaneClasses] = useState(['motorcycle']);
@@ -73,7 +88,15 @@ function App({ auth = null }) {
   const [screenMonitorIndex, setScreenMonitorIndex] = useState('');
   const [screenCaptureTransport, setScreenCaptureTransport] = useState(null);
   const [screenCaptureFallback, setScreenCaptureFallback] = useState(false);
-  const [screenCapturePinned, setScreenCapturePinned] = useState(false);
+  const [screenMarker, setScreenMarker] = useState(null);
+  const [screenAutoLocating, setScreenAutoLocating] = useState(false);
+  // Ghim: player YouTube (và khung kết quả) neo cố định ở đáy cửa sổ, to, không trôi khi cuộn.
+  // Mặc định ghim khi mở camera; người dùng bật/tắt bằng nút Ghim / Bỏ ghim.
+  const [playerPinned, setPlayerPinned] = useState(true);
+  // Mặc định khóa tương tác: lớp chắn trong suốt phủ lên player nên rê/nhấn chuột không làm
+  // YouTube hiện thanh điều khiển hay tạm dừng. Mở khóa tạm thời khi cần chọn chất lượng...
+  const [playerUnlocked, setPlayerUnlocked] = useState(false);
+  const screenCapturePinned = Boolean(embeddedCamera) && playerPinned;
   const [youtubeFrameBounds, setYoutubeFrameBounds] = useState(null);
   const [screenRegion, setScreenRegion] = useState(null);
   const [screenRegionNeedsReselect, setScreenRegionNeedsReselect] = useState(false);
@@ -111,6 +134,7 @@ function App({ auth = null }) {
   const screenSelectionDragRef = useRef(null);
   const screenSelectionAnchorRef = useRef(null);
   const screenRegionAnchorRef = useRef(null);
+  const liveFrameRef = useRef(null);
   const screenRegionRevisionRef = useRef(0);
 
   useEffect(() => {
@@ -128,7 +152,7 @@ function App({ auth = null }) {
   }, []);
 
   useEffect(() => {
-    if (apiState === 'online') loadCameraConfig();
+    if (apiState === 'online' && !selectedFile) loadCameraConfig({ silent: true });
   }, [apiState]);
 
   useEffect(() => {
@@ -151,6 +175,35 @@ function App({ auth = null }) {
       });
     return () => { active = false; };
   }, []);
+
+  // Giữ livestream luôn phát: định kỳ gửi lệnh playVideo (vô hại khi đang phát) qua IFrame API.
+  useEffect(() => {
+    if (!embeddedCamera || playerUnlocked) return undefined;
+    const keepPlaying = () => {
+      const target = youtubePlayerRef.current?.contentWindow;
+      if (!target) return;
+      try {
+        target.postMessage(youtubeCommand('mute'), YOUTUBE_ORIGIN);
+        target.postMessage(youtubeCommand('playVideo'), YOUTUBE_ORIGIN);
+      } catch {
+        // iframe chưa sẵn sàng: lần lặp sau thử lại.
+      }
+    };
+    const timer = window.setInterval(keepPlaying, 4000);
+    const iframe = youtubePlayerRef.current;
+    iframe?.addEventListener('load', keepPlaying);
+    return () => {
+      window.clearInterval(timer);
+      iframe?.removeEventListener('load', keepPlaying);
+    };
+  }, [embeddedCamera, playerUnlocked]);
+
+  // Mở khóa tương tác chỉ là tạm thời: tự khóa lại sau 20 giây.
+  useEffect(() => {
+    if (!playerUnlocked) return undefined;
+    const timer = window.setTimeout(() => setPlayerUnlocked(false), 20000);
+    return () => window.clearTimeout(timer);
+  }, [playerUnlocked]);
 
   useEffect(() => {
     if (!embeddedCamera) {
@@ -578,7 +631,7 @@ function App({ auth = null }) {
   async function chooseScreenRegion() {
     if (!selectedScreenMonitor || screenSelectionLoading || screenCaptureStarting) return;
     if (screenCaptureActive && !(await stopScreenCapture())) return;
-    if (embeddedCamera) setScreenCapturePinned(true);
+    if (embeddedCamera) setPlayerPinned(true);
     setScreenSelectionError('');
     setScreenSelectionLoading(true);
     try {
@@ -704,42 +757,52 @@ function App({ auth = null }) {
   async function startScreenCapture(event) {
     event.preventDefault();
     if (!selectedScreenMonitor || screenCaptureStarting || screenCaptureActive) return;
-    if (embeddedCamera) setScreenCapturePinned(true);
     if (!screenRegion || screenRegionNeedsReselect) {
       setNotice('Hãy bấm “Chọn vùng camera” và khoanh vùng video trên ảnh màn hình.');
       return;
     }
-    const region = screenRegion;
+    await beginMssCapture(Number(screenMonitorIndex), screenRegion, selectedScreenMonitor);
+  }
+
+  // Bắt đầu phiên MSS với vùng đã biết (chọn tay hoặc tự tìm). Trả về true nếu đã chạy.
+  async function beginMssCapture(monitorIndex, region, monitor) {
     if (
       region.x < 0
       || region.y < 0
       || region.width < 64
       || region.height < 64
-      || region.x + region.width > selectedScreenMonitor.width
-      || region.y + region.height > selectedScreenMonitor.height
+      || region.x + region.width > monitor.width
+      || region.y + region.height > monitor.height
     ) {
       setNotice('Vùng đã chọn không còn khớp kích thước màn hình. Hãy chọn lại vùng camera.');
       setScreenRegionNeedsReselect(true);
-      return;
+      return false;
     }
     setScreenCaptureStarting(true);
     if (cameraActive) stopCamera();
     if (ipCameraConnected) await disconnectIpCamera();
-    setSelectedFile(null);
+    leaveVideoMode();
     try {
-      const response = await apiFetch('/api/screen/start', {
+      const requestStart = () => apiFetch('/api/screen/start', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          monitor_index: Number(screenMonitorIndex),
+          monitor_index: monitorIndex,
           ...region,
           camera_id: cameraId,
           allowed_direction: allowedDirection,
           line_position: linePosition,
-          direction_zones: directionZones,
+          direction_zones: zonesForRequest(directionZones),
           light_roi: lightRoi ? [lightRoi.x1, lightRoi.y1, lightRoi.x2, lightRoi.y2] : null,
         }),
       });
+      let response = await requestStart();
+      if (response.status === 409) {
+        // Backend còn một phiên cũ mà giao diện không còn giữ (ví dụ vừa tải lại trang):
+        // dừng phiên đó rồi bắt đầu lại, thay vì báo lỗi và để người dùng kẹt.
+        await stopOrphanScreenCapture();
+        response = await requestStart();
+      }
       const result = await response.json();
       if (!response.ok) throw new Error(result.detail || 'Không thể bắt đầu Screen Capture.');
       if (!result.session_id) throw new Error('Backend không trả về session_id cho Screen Capture.');
@@ -750,11 +813,98 @@ function App({ auth = null }) {
       setScreenCaptureActive(true);
       setActiveCameraName('Screen Capture');
       setNotice('Screen Capture đang chạy trên backend cục bộ.');
+      return true;
     } catch (error) {
       setScreenCaptureSessionId('');
       setNotice(error instanceof Error ? error.message : 'Không thể bắt đầu Screen Capture.');
+      return false;
     } finally {
       setScreenCaptureStarting(false);
+    }
+  }
+
+  // Dừng phiên Screen Capture đang chạy trên backend dù giao diện không biết session_id.
+  async function stopOrphanScreenCapture() {
+    try {
+      await apiFetch('/api/screen/stop', { method: 'POST' });
+      for (let attempt = 0; attempt < 12; attempt += 1) {
+        const status = await (await apiFetch('/api/screen/status')).json();
+        if (!['starting', 'running', 'stopping'].includes(status.status)) return;
+        await new Promise((resolve) => { window.setTimeout(resolve, 500); });
+      }
+    } catch {
+      // Lần bắt đầu lại ngay sau đây sẽ báo lỗi cụ thể nếu vẫn chưa dừng được.
+    }
+  }
+
+  // Phủ lớp màu đánh dấu đúng vị trí iframe rồi nhờ backend tìm nó trên ảnh màn hình.
+  async function scanScreenMarker(iframe, color) {
+    const bounds = iframe.getBoundingClientRect();
+    setScreenMarker({
+      left: bounds.left, top: bounds.top, width: bounds.width, height: bounds.height,
+      color: `rgb(${color.join(',')})`,
+    });
+    await waitForPaint(220);
+    const response = await apiFetch('/api/screen/locate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ color }),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.detail || 'Backend không thể chụp màn hình để tìm khung player.');
+    return result.matches || [];
+  }
+
+  // MSS: tự xác định màn hình + vùng pixel vật lý của player YouTube rồi bắt đầu xử lý.
+  async function autoLocateYoutubeRegion() {
+    if (!embeddedCamera || screenAutoLocating || screenCaptureStarting) return;
+    if (!screenCaptureAvailable) {
+      setNotice('MSS chưa sẵn sàng trên backend nên không thể tự tìm khung YouTube.');
+      return;
+    }
+    if (!aiAvailable) {
+      setNotice('YOLO26 chưa sẵn sàng. Kiểm tra Ultralytics và trạng thái backend trước khi bắt đầu.');
+      return;
+    }
+    if (screenCaptureActive && !(await stopScreenCapture())) return;
+    setScreenCaptureFallback(true);
+    setPlayerPinned(true); // player phải hiện đầy đủ trên màn hình thì mới dò được
+    setScreenAutoLocating(true);
+    try {
+      await waitForPaint(250); // chờ player chuyển sang vị trí ghim
+      const iframe = youtubePlayerRef.current;
+      if (!iframe?.isConnected || !isElementFullyVisible(iframe)) {
+        throw new Error('Player YouTube đang bị che hoặc nằm ngoài cửa sổ. Hãy để player hiện đầy đủ rồi thử lại.');
+      }
+      const first = await scanScreenMarker(iframe, MARKER_COLORS[0]);
+      const second = await scanScreenMarker(iframe, MARKER_COLORS[1]);
+      setScreenMarker(null);
+      const layout = getElementLayout(iframe);
+      const located = pickMarkerRegion(first, second, layout);
+      if (!located) {
+        throw new Error('Không tự tìm được khung YouTube trên màn hình (cửa sổ trình duyệt có thể đang bị che). Hãy khoanh vùng thủ công.');
+      }
+      const { monitorIndex, monitor, region } = located;
+      setScreenMonitors((current) => (
+        current.some((item) => item.index === monitorIndex)
+          ? current.map((item) => (item.index === monitorIndex ? { ...item, ...monitor } : item))
+          : [...current, { index: monitorIndex, ...monitor }]
+      ));
+      setScreenMonitorIndex(String(monitorIndex));
+      setScreenRegion(region);
+      setScreenRegionNeedsReselect(false);
+      // Neo vùng vào iframe: khi player cuộn/đổi kích thước, vùng MSS tự đi theo.
+      screenRegionAnchorRef.current = { layout, region, monitorIndex };
+      await waitForPaint(120); // lớp đánh dấu đã biến mất trước khi backend chụp khung đầu tiên
+      if (await beginMssCapture(monitorIndex, region, monitor)) {
+        setNotice(`Đã tự tìm khung YouTube trên màn hình ${monitorIndex}: ${region.width}×${region.height} tại (${region.x}, ${region.y}). YOLO26 đang xử lý.`);
+      }
+    } catch (error) {
+      setScreenMarker(null);
+      setNotice(error instanceof Error ? error.message : 'Không thể tự tìm khung YouTube.');
+      if (selectedScreenMonitor) await chooseScreenRegion();
+    } finally {
+      setScreenAutoLocating(false);
     }
   }
 
@@ -790,7 +940,6 @@ function App({ auth = null }) {
         : 'YOLO26 chưa sẵn sàng. Kiểm tra Ultralytics và trạng thái backend trước khi bắt đầu.');
       return;
     }
-    setScreenCapturePinned(true);
 
     const cropTargetApi = window.CropTarget;
     const trackPrototype = window.MediaStreamTrack?.prototype;
@@ -801,11 +950,11 @@ function App({ auth = null }) {
     ) {
       setScreenCaptureFallback(true);
       const message = screenCaptureAvailable
-        ? 'Trình duyệt chưa hỗ trợ Region Capture; hãy khoanh vùng MSS để tiếp tục.'
+        ? 'Trình duyệt chưa hỗ trợ Region Capture; chuyển sang MSS và tự tìm khung player.'
         : 'Trình duyệt chưa hỗ trợ Region Capture và backend chưa sẵn sàng cho MSS.';
       setScreenCaptureSetupError(message);
       setNotice(message);
-      if (screenCaptureAvailable && selectedScreenMonitor) await chooseScreenRegion();
+      if (screenCaptureAvailable) await autoLocateYoutubeRegion();
       return;
     }
 
@@ -821,7 +970,7 @@ function App({ auth = null }) {
     try {
       if (cameraActive) stopCamera();
       if (ipCameraConnected) await disconnectIpCamera();
-      setSelectedFile(null);
+      leaveVideoMode();
 
       stream = await navigator.mediaDevices.getDisplayMedia({
         video: { frameRate: { ideal: 15, max: 30 } },
@@ -866,7 +1015,7 @@ function App({ auth = null }) {
         camera_id: cameraId,
         allowed_direction: allowedDirection,
         line_position: linePosition,
-        direction_zones: directionZones,
+        direction_zones: zonesForRequest(directionZones),
         light_roi: lightRoi ? [lightRoi.x1, lightRoi.y1, lightRoi.x2, lightRoi.y2] : null,
       }));
       const readyMessage = await waitForScreenCaptureReady(socket);
@@ -1055,9 +1204,15 @@ function App({ auth = null }) {
     if (source?.type === 'embed') {
       stopCamera();
       setSelectedFile(null);
+      setAnalysisResult(null);
       setEmbeddedCamera(source);
+      setPlayerPinned(true);
+      setPlayerUnlocked(false);
+      // Mỗi camera YouTube có mã riêng để ROI của camera này không hiện sang camera khác.
+      const sourceCameraId = cameraIdForSource(source);
+      setCameraId(sourceCameraId);
+      loadCameraConfig({ cameraId: sourceCameraId, silent: true });
       setScreenCaptureFallback(false);
-      setScreenCapturePinned(false);
       setActiveCameraName(cameraName);
       setIpCameraUrl('');
       setNotice(`Đang mở player công khai: ${cameraName}. Player nhúng không chạy YOLO.`);
@@ -1065,7 +1220,7 @@ function App({ auth = null }) {
     }
     setCameraStarting(true);
     stopCamera();
-    setSelectedFile(null);
+    leaveVideoMode();
     try {
       const response = await apiFetch('/api/camera/connect', {
         method: 'POST',
@@ -1073,7 +1228,7 @@ function App({ auth = null }) {
         body: JSON.stringify({
           source_url: ipCameraUrl.trim(),
           camera_id: cameraId,
-          direction_zones: directionZones,
+          direction_zones: zonesForRequest(directionZones),
           light_roi: lightRoi ? [lightRoi.x1, lightRoi.y1, lightRoi.x2, lightRoi.y2] : null,
         }),
       });
@@ -1094,7 +1249,6 @@ function App({ auth = null }) {
     setIpCameraConnected(false);
     setEmbeddedCamera(null);
     setScreenCaptureFallback(false);
-    setScreenCapturePinned(false);
     setActiveCameraName('');
     setLiveStats(null);
     try {
@@ -1111,7 +1265,7 @@ function App({ auth = null }) {
       return;
     }
     setCameraStarting(true);
-    setSelectedFile(null);
+    leaveVideoMode();
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } },
@@ -1205,11 +1359,29 @@ function App({ auth = null }) {
     }
   }
 
+  // Mỗi video bắt đầu với khung hình trống: ROI chiều / vùng làn / vùng đèn của video trước
+  // hoặc của camera đã lưu không được mang sang. Cấu hình đã lưu của camera không bị đụng tới.
+  function resetVideoZones() {
+    setDirectionZones([]);
+    setLaneZones([]);
+    setDirectionDraft({ polygon: [], directionStart: null, directionEnd: null });
+    setDirectionDrawStage('');
+  }
+
+  // Rời chế độ video để chạy nguồn live: hiện lại cấu hình đã lưu của camera (thứ backend sẽ dùng).
+  function leaveVideoMode() {
+    if (!selectedFile) return;
+    setSelectedFile(null);
+    setAnalysisResult(null);
+    loadCameraConfig({ silent: true });
+  }
+
   function chooseVideo(event) {
     const file = event.target.files?.[0];
     if (!file) return;
     if (!file.type.startsWith('video/')) { setNotice('Vui lòng chọn tệp video hợp lệ.'); return; }
     setSelectedFile({ name: file.name, file, url: URL.createObjectURL(file) });
+    resetVideoZones();
     setLightRoi(null);
     setLightRoiSelecting(false);
     setLightRoiDraft(null);
@@ -1271,53 +1443,94 @@ function App({ auth = null }) {
     setNotice('Đã lưu vùng đèn cho video này. Chạy phân tích lại để nhận diện vượt đèn đỏ.');
   }
 
+  // Nhờ backend tự tìm bóng đèn đỏ trong video đã tải lên.
+  async function autoDetectLightRoi() {
+    if (!selectedFile?.id) {
+      setNotice('Hãy bấm “Tải lên” trước; backend cần file video để tự tìm vùng đèn.');
+      return;
+    }
+    if (lightRoiDetecting) return;
+    setLightRoiDetecting(true);
+    setLightRoiSelecting(false);
+    setLightRoiDraft(null);
+    try {
+      const response = await apiFetch(`/api/videos/${selectedFile.id}/detect-light`, { method: 'POST' });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.detail || 'Không thể tự tìm vùng đèn.');
+      const [x1, y1, x2, y2] = result.light_roi;
+      setLightRoi({ x1, y1, x2, y2 });
+      setNotice(result.red_seen
+        ? `Đã tự tìm vùng đèn đỏ (đèn đỏ ở ${result.red_frames}/${result.sampled_frames} khung mẫu). Kiểm tra khung đỏ trên video rồi chạy phân tích.`
+        : 'Đã tìm thấy cột đèn nhưng video không có lúc nào đèn đỏ; vùng đèn được đoán là bóng trên cùng. Hãy kiểm tra lại hoặc khoanh bằng tay.');
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Không thể tự tìm vùng đèn.');
+    } finally {
+      setLightRoiDetecting(false);
+    }
+  }
+
   function cancelLightRoiSelection() {
     lightRoiDragRef.current = null;
     setLightRoiDraft(null);
   }
 
-  function handleAnalysisVideoPointerDown(event) {
-    if (event.button !== 0) return;
-    if (directionDrawStage) {
-      const point = getLightRoiPoint(event);
-      if (!point) return;
-      event.preventDefault();
-      if (directionDrawStage === 'polygon' || directionDrawStage === 'lane-polygon') {
-        setDirectionDraft((current) => ({ ...current, polygon: [...current.polygon, [point.x, point.y]] }));
-      } else if (directionDrawStage === 'direction-start') {
-        setDirectionDraft((current) => ({ ...current, directionStart: [point.x, point.y] }));
-        setDirectionDrawStage('direction-end');
-      } else if (directionDrawStage === 'direction-end') {
-        const zoneId = window.crypto?.randomUUID?.() || `roi-${Date.now()}`;
-        const zone = {
-          id: zoneId,
-          name: directionZoneName.trim() || `Làn ${directionZones.length + 1}`,
-          polygon: directionDraft.polygon,
-          direction_start: directionDraft.directionStart,
-          direction_end: [point.x, point.y],
-        };
-        setDirectionZones((zones) => [...zones, zone]);
-        setDirectionDraft({ polygon: [], directionStart: null, directionEnd: null });
-        setDirectionDrawStage('');
-        setNotice('Đã thêm ROI và vector hướng. Lưu cấu hình để dùng lại cho camera này.');
-      }
+  // Một điểm [x, y] chuẩn hóa vừa được bấm trên khung hình (video tải lên hoặc khung live).
+  function handleRoiDrawPoint(point) {
+    if (directionDrawStage === 'polygon' || directionDrawStage === 'lane-polygon') {
+      setDirectionDraft((current) => ({ ...current, polygon: [...current.polygon, point] }));
+    } else if (directionDrawStage === 'direction-start') {
+      setDirectionDraft((current) => ({ ...current, directionStart: point }));
+      setDirectionDrawStage('direction-end');
+    } else if (directionDrawStage === 'direction-end') {
+      const zoneId = window.crypto?.randomUUID?.() || `roi-${Date.now()}`;
+      const zone = {
+        id: zoneId,
+        name: directionZoneName.trim() || `Làn ${directionZones.length + 1}`,
+        polygon: closePolygon(directionDraft.polygon),
+        direction_start: directionDraft.directionStart,
+        direction_end: point,
+      };
+      const next = [...directionZones, zone];
+      setDirectionZones(next);
+      setDirectionDraft({ polygon: [], directionStart: null, directionEnd: null });
+      setDirectionDrawStage('');
+      persistCameraConfig({ directionZones: next }, `Đã thêm và lưu ROI “${zone.name}” cho camera ${cameraId.trim()}.`);
+    }
+  }
+
+  function handleRoiDrawMove(point) {
+    if (directionDrawStage === 'direction-end') {
+      setDirectionDraft((current) => ({ ...current, directionEnd: point }));
+    }
+  }
+
+  // Kéo xong một đỉnh / đầu mũi tên: lưu ngay nếu hình hợp lệ.
+  function handleRoiEditEnd(zones) {
+    if (!zones.every(zoneIsValid)) {
+      setNotice('ROI vừa chỉnh chưa hợp lệ nên chưa lưu: polygon không được thẳng hàng và mũi tên cần hai đầu khác nhau.');
       return;
     }
+    persistCameraConfig({ directionZones: zones }, `Đã lưu ROI vừa chỉnh cho camera ${cameraId.trim()}.`);
+  }
+
+  // Khung hình đang dùng để vẽ ROI: khung live (Screen Capture / camera IP) hoặc video tải lên.
+  function roiSurfaceReady() {
+    return Boolean(liveFrameRef.current?.naturalWidth || analysisPreviewVideoRef.current?.videoWidth);
+  }
+
+  function handleAnalysisVideoPointerDown(event) {
+    if (event.button !== 0 || directionDrawStage) return;
     beginLightRoiSelection(event);
   }
 
   function handleAnalysisVideoPointerMove(event) {
-    if (directionDrawStage === 'direction-end') {
-      const point = getLightRoiPoint(event);
-      if (point) setDirectionDraft((current) => ({ ...current, directionEnd: [point.x, point.y] }));
-      return;
-    }
+    if (directionDrawStage) return;
     moveLightRoiSelection(event);
   }
 
   function beginDirectionZoneDrawing() {
-    if (!analysisPreviewVideoRef.current?.videoWidth) {
-      setNotice('Hãy tải video lên để vẽ vùng ROI trực tiếp trên khung hình.');
+    if (!roiSurfaceReady()) {
+      setNotice('Hãy tải video lên hoặc bật Screen Capture / camera IP để vẽ ROI trực tiếp trên khung hình.');
       return;
     }
     setLightRoiSelecting(false);
@@ -1325,7 +1538,7 @@ function App({ auth = null }) {
     lightRoiDragRef.current = null;
     setDirectionDraft({ polygon: [], directionStart: null, directionEnd: null });
     setDirectionDrawStage('polygon');
-    setNotice('Bấm lần lượt ít nhất 3 điểm trên video để vẽ polygon cho một hướng lưu thông.');
+    setNotice('Bấm lần lượt ít nhất 3 điểm trên khung hình để vẽ polygon cho một hướng lưu thông.');
   }
 
   function finishDirectionPolygon() {
@@ -1343,8 +1556,8 @@ function App({ auth = null }) {
   }
 
   function beginLaneZoneDrawing() {
-    if (!analysisPreviewVideoRef.current?.videoWidth) {
-      setNotice('Hãy tải video lên để vẽ vùng làn trực tiếp trên khung hình.');
+    if (!roiSurfaceReady()) {
+      setNotice('Hãy tải video lên hoặc bật Screen Capture / camera IP để vẽ vùng làn trực tiếp trên khung hình.');
       return;
     }
     if (!laneClasses.length) {
@@ -1369,20 +1582,23 @@ function App({ auth = null }) {
       polygon: directionDraft.polygon,
       allowed_classes: laneClasses,
     };
-    setLaneZones((zones) => [...zones, lane]);
+    const next = [...laneZones, lane];
+    setLaneZones(next);
     setDirectionDraft({ polygon: [], directionStart: null, directionEnd: null });
     setDirectionDrawStage('');
-    setNotice('Đã thêm vùng làn. Lưu cấu hình để áp dụng cho camera này.');
+    persistCameraConfig({ laneZones: next }, `Đã thêm và lưu vùng làn “${lane.name}” cho camera ${cameraId.trim()}.`);
   }
 
   function toggleLaneClass(value) {
     setLaneClasses((current) => (current.includes(value) ? current.filter((item) => item !== value) : [...current, value]));
   }
 
-  async function loadCameraConfig() {
-    const normalizedCameraId = cameraId.trim();
+  async function loadCameraConfig(options = {}) {
+    // Gắn làm onClick nên tham số có thể là sự kiện chuột: chỉ nhận các khóa đã biết.
+    const silent = options?.silent === true;
+    const normalizedCameraId = (typeof options?.cameraId === 'string' ? options.cameraId : cameraId).trim();
     if (!CAMERA_ID_PATTERN.test(normalizedCameraId)) {
-      setNotice('Mã camera chỉ được chứa chữ, số, dấu chấm, gạch ngang, gạch dưới hoặc hai chấm.');
+      if (!silent) setNotice('Mã camera chỉ được chứa chữ, số, dấu chấm, gạch ngang, gạch dưới hoặc hai chấm.');
       return;
     }
     setCameraConfigLoading(true);
@@ -1391,27 +1607,41 @@ function App({ auth = null }) {
       const result = await response.json();
       if (!response.ok) throw new Error(result.detail || 'Không thể tải cấu hình camera.');
       setDirectionZones(result.direction_zones || []);
+      setDirectionSettings(normalizeDirectionSettings(result.direction_settings));
       setLaneZones(result.lane_zones || []);
       const roi = result.light_roi;
       setLightRoi(roi ? { x1: roi[0], y1: roi[1], x2: roi[2], y2: roi[3] } : null);
-      setNotice(result.updated_at ? `Đã tải cấu hình camera ${normalizedCameraId}.` : `Camera ${normalizedCameraId} chưa có cấu hình đã lưu.`);
+      if (!silent) setNotice(result.updated_at ? `Đã tải cấu hình camera ${normalizedCameraId}.` : `Camera ${normalizedCameraId} chưa có cấu hình đã lưu.`);
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : 'Không thể tải cấu hình camera.');
+      if (!silent) setNotice(error instanceof Error ? error.message : 'Không thể tải cấu hình camera.');
     } finally {
       setCameraConfigLoading(false);
     }
   }
 
   async function saveCameraConfig() {
-    const normalizedCameraId = cameraId.trim();
-    if (!CAMERA_ID_PATTERN.test(normalizedCameraId)) {
-      setNotice('Mã camera chỉ được chứa chữ, số, dấu chấm, gạch ngang, gạch dưới hoặc hai chấm.');
-      return;
-    }
     if (directionDrawStage) {
       setNotice('Hoàn tất hoặc hủy thao tác vẽ ROI trước khi lưu cấu hình.');
       return;
     }
+    await persistCameraConfig({}, '', true);
+  }
+
+  // Ghi cấu hình camera xuống backend. `changes` cho phép lưu ngay giá trị vừa đổi (state React
+  // chưa kịp cập nhật). Backend áp dụng cho cả phiên live đang chạy. Trả về true nếu đã lưu.
+  async function persistCameraConfig(changes = {}, successNotice = '', explicit = false) {
+    if (selectedFile && !explicit) {
+      // Đang làm việc với video tải lên: vùng vẽ chỉ áp dụng cho video này, không ghi vào camera.
+      setNotice('Đã cập nhật vùng cho video này. Vùng chỉ dùng cho lần phân tích video đang mở, không lưu sang video khác.');
+      return true;
+    }
+    const normalizedCameraId = cameraId.trim();
+    if (!CAMERA_ID_PATTERN.test(normalizedCameraId)) {
+      setNotice('Mã camera chỉ được chứa chữ, số, dấu chấm, gạch ngang, gạch dưới hoặc hai chấm.');
+      return false;
+    }
+    const zones = changes.directionZones ?? directionZones;
+    const lanes = changes.laneZones ?? laneZones;
     setCameraConfigSaving(true);
     try {
       const response = await apiFetch('/api/camera/config', {
@@ -1419,19 +1649,42 @@ function App({ auth = null }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           camera_id: normalizedCameraId,
-          direction_zones: directionZones,
+          direction_zones: zones,
+          direction_settings: directionSettings,
           light_roi: lightRoi ? [lightRoi.x1, lightRoi.y1, lightRoi.x2, lightRoi.y2] : null,
-          lane_zones: laneZones,
+          lane_zones: lanes,
         }),
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.detail || 'Không thể lưu cấu hình camera.');
-      setNotice(`Đã lưu ${result.direction_zones.length} ROI chiều và ${(result.lane_zones || []).length} vùng làn cho camera ${normalizedCameraId}.`);
+      setNotice(successNotice || `Đã lưu ${result.direction_zones.length} ROI chiều và ${(result.lane_zones || []).length} vùng làn cho camera ${normalizedCameraId}.`);
+      return true;
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : 'Không thể lưu cấu hình camera.');
+      setNotice(`Chưa lưu được cấu hình: ${error instanceof Error ? error.message : 'lỗi không xác định'}. Bấm “Lưu cấu hình” để thử lại.`);
+      return false;
     } finally {
       setCameraConfigSaving(false);
     }
+  }
+
+  // Xóa là xóa hẳn: bỏ khỏi giao diện và lưu ngay, để ROI không quay lại khi tải lại trang
+  // hoặc khi backend dùng cấu hình đã lưu của camera.
+  function deleteDirectionZone(zoneId) {
+    const next = directionZones.filter((zone) => zone.id !== zoneId);
+    setDirectionZones(next);
+    persistCameraConfig({ directionZones: next }, `Đã xóa ROI chiều. Camera ${cameraId.trim()} còn ${next.length} ROI chiều.`);
+  }
+
+  function deleteLaneZone(index) {
+    const next = laneZones.filter((_, itemIndex) => itemIndex !== index);
+    setLaneZones(next);
+    persistCameraConfig({ laneZones: next }, `Đã xóa vùng làn. Camera ${cameraId.trim()} còn ${next.length} vùng làn.`);
+  }
+
+  function deleteAllZones() {
+    setDirectionZones([]);
+    setLaneZones([]);
+    persistCameraConfig({ directionZones: [], laneZones: [] }, `Đã xóa toàn bộ ROI chiều và vùng làn của camera ${cameraId.trim()}.`);
   }
 
   async function uploadVideo() {
@@ -1456,6 +1709,7 @@ function App({ auth = null }) {
 
   function openLibraryVideo(video) {
     setSelectedFile({ name: video.filename, id: video.id, url: apiMediaUrl(`/api/videos/${video.id}/file`) });
+    resetVideoZones();
     setLightRoi(null);
     setLightRoiSelecting(false);
     setLightRoiDraft(null);
@@ -1480,7 +1734,13 @@ function App({ auth = null }) {
           camera_id: cameraId,
           allowed_direction: allowedDirection,
           line_position: linePosition,
+          // Video: chỉ dùng đúng những vùng đang vẽ trên giao diện, không lấy cấu hình camera đã lưu.
+          use_saved_config: false,
           direction_zones: directionZones,
+          lane_zones: laneZones,
+          direction_settings: directionSettings,
+          debug: directionDebug,
+          red_light_both_directions: redLightBothDirections,
           light_roi: lightRoi
             ? [lightRoi.x1, lightRoi.y1, lightRoi.x2, lightRoi.y2]
             : null,
@@ -1549,7 +1809,13 @@ function App({ auth = null }) {
           camera_id: cameraId,
           allowed_direction: allowedDirection,
           line_position: linePosition,
+          // Video: chỉ dùng đúng những vùng đang vẽ trên giao diện, không lấy cấu hình camera đã lưu.
+          use_saved_config: false,
           direction_zones: directionZones,
+          lane_zones: laneZones,
+          direction_settings: directionSettings,
+          debug: directionDebug,
+          red_light_both_directions: redLightBothDirections,
           light_roi: lightRoi
             ? [lightRoi.x1, lightRoi.y1, lightRoi.x2, lightRoi.y2]
             : null,
@@ -1643,6 +1909,8 @@ function App({ auth = null }) {
                       <input className="gradio-range" type="range" min="0.1" max="0.9" step="0.01" value={linePosition} onChange={(event) => setLinePosition(Number(event.target.value))} disabled={analysisState === 'queued' || analysisState === 'running'} />
                       <div className="gradio-range-limits"><span>0.1</span><span>0.9</span></div>
                     </label>
+                    <DirectionSettingsPanel settings={directionSettings} onChange={setDirectionSettings} debug={directionDebug} onDebugChange={setDirectionDebug} disabled={analysisState === 'queued' || analysisState === 'running'} />
+                    {directionZones.length === 0 && <div className="video-roi-help">Video này chưa có ROI chiều nên sẽ không kiểm tra đi ngược chiều. Mở video ở mục Tổng quan/Camera để vẽ ROI và vector trước khi chạy.</div>}
                     <div className="gradio-actions">
                       <button type="button" className="gradio-button gradio-button-clear" onClick={clearGradioStyleAnalysis}>Clear</button>
                       <button type="button" className="gradio-button gradio-button-submit" onClick={submitGradioStyleAnalysis} disabled={!aiAvailable || !selectedFile || analysisState === 'queued' || analysisState === 'running'}>
@@ -1658,6 +1926,7 @@ function App({ auth = null }) {
                   </article>
                   <article className="gradio-panel gradio-result-panel">
                     <div className="gradio-panel-label">Kết quả phân tích</div>
+                    {analysisResult && <DirectionDebugTable result={analysisResult.result} />}
                     {analysisResult
                       ? <pre className="gradio-json">{JSON.stringify(analysisResult, null, 2)}</pre>
                       : <div className="gradio-output-placeholder gradio-code-placeholder"><span className="gradio-empty-icon gradio-code-icon"><span>&lt;/&gt;</span></span></div>}
@@ -1685,7 +1954,7 @@ function App({ auth = null }) {
             </article>
 
             <article className="panel category-panel">
-              <div className="panel-heading"><div><h2>Phân loại sự kiện</h2><p>Từ các kết quả AI đã lưu</p></div><button className="icon-button small-icon" aria-label="Thông tin sự kiện" onClick={() => setNotice('Phân loại lấy từ kết quả phân tích thực tế. Biển số nhận diện là sự kiện thông tin, không phải vi phạm.') }><Ellipsis size={19} /></button></div>
+              <div className="panel-heading"><div><h2>Phân loại sự kiện</h2><p>Từ các kết quả AI đã lưu</p></div><button className="icon-button small-icon" aria-label="Thông tin sự kiện" onClick={() => setNotice('Phân loại lấy từ kết quả phân tích thực tế.') }><Ellipsis size={19} /></button></div>
               <div className="category-total"><strong>{Number(summary.violations || 0).toLocaleString('vi-VN')}</strong><span>sự kiện</span></div>
               <div className="category-list">{categories.length ? categories.map((item) => <div className="category-row" key={item.label}><div className="category-label"><span className="category-dot" style={{ backgroundColor: item.color }} />{item.label}<strong>{item.count}</strong></div><div className="bar-track"><span style={{ width: item.width, backgroundColor: item.color }} /></div></div>) : <div className="category-empty">Chưa có sự kiện để phân loại</div>}</div>
               <button className="text-link" onClick={() => { setActiveNav('Vi phạm'); document.getElementById('event-history')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }}>Xem tất cả sự kiện <ArrowUpRight size={14} /></button>
@@ -1694,14 +1963,15 @@ function App({ auth = null }) {
 
           <section className="lower-grid">
             <article className="panel camera-panel camera-workspace" id="camera-workspace">
-              <div className="panel-heading camera-heading"><div><div className="camera-title"><span className="live-dot" />CAM 01 <span className="camera-separator">/</span> {embeddedCamera?.name || (screenCapturePending ? 'Screen Capture' : ipCameraConnected ? activeCameraName : 'Camera trực tiếp')}</div><p>{embeddedCamera ? screenCaptureActive ? `Player YouTube · ${screenCaptureTransport === 'region' ? 'Region Capture + WebSocket' : 'MSS dự phòng'}` : 'Player công khai · 0511.vn / YouTube' : screenCapturePending ? 'MSS · vùng màn hình được chọn · YOLO26 + ByteTrack' : ipCameraConnected ? `Luồng ${publicCameraSources.find((camera) => camera.name === activeCameraName)?.provider || 'IP'} · YOLO26 + ByteTrack` : 'Chọn camera, Screen Capture hoặc nhập URL IP/RTSP'}</p></div><div className="camera-controls">{embeddedCamera && <a className="camera-live-button camera-source-open" href={`https://www.youtube.com/watch?v=${embeddedCamera.url.split('/embed/')[1].split('?')[0]}`} target="_blank" rel="noreferrer" aria-label="Mở camera trên YouTube"><ExternalLink size={12} />YouTube</a>}{embeddedCamera && <button className="camera-live-button" aria-pressed={screenCapturePinned} onClick={() => setScreenCapturePinned((current) => !current)}>{screenCapturePinned ? 'Bỏ ghim' : 'Ghim player'}</button>}<button className="camera-live-button" disabled={cameraStarting || screenCapturePending || ipCameraConnected || Boolean(embeddedCamera)} onClick={cameraActive ? stopCamera : startCamera}>{cameraActive ? 'Ngắt webcam' : cameraStarting ? 'Đang mở...' : 'Webcam'}</button>{(ipCameraConnected || embeddedCamera) && <button className="camera-live-button" disabled={screenCaptureActive} onClick={disconnectIpCamera}>{embeddedCamera ? 'Ngắt player' : 'Ngắt IP'}</button>}</div></div>
+              <div className="panel-heading camera-heading"><div><div className="camera-title"><span className="live-dot" />CAM 01 <span className="camera-separator">/</span> {embeddedCamera?.name || (screenCapturePending ? 'Screen Capture' : ipCameraConnected ? activeCameraName : 'Camera trực tiếp')}</div><p>{embeddedCamera ? screenCaptureActive ? `Player YouTube · ${screenCaptureTransport === 'region' ? 'Region Capture + WebSocket' : 'MSS dự phòng'}` : 'Player công khai · 0511.vn / YouTube' : screenCapturePending ? 'MSS · vùng màn hình được chọn · YOLO26 + ByteTrack' : ipCameraConnected ? `Luồng ${publicCameraSources.find((camera) => camera.name === activeCameraName)?.provider || 'IP'} · YOLO26 + ByteTrack` : 'Chọn camera, Screen Capture hoặc nhập URL IP/RTSP'}</p></div><div className="camera-controls">{embeddedCamera && <a className="camera-live-button camera-source-open" href={`https://www.youtube.com/watch?v=${embeddedCamera.url.split('/embed/')[1].split('?')[0]}`} target="_blank" rel="noreferrer" aria-label="Mở camera trên YouTube"><ExternalLink size={12} />YouTube</a>}{embeddedCamera && <button className="camera-live-button" aria-pressed={playerPinned} onClick={() => setPlayerPinned((current) => !current)} title={playerPinned ? 'Đưa player về lại vị trí trong trang' : 'Neo player cố định ở đáy cửa sổ, không trôi khi cuộn'}>{playerPinned ? 'Bỏ ghim' : 'Ghim player'}</button>}<button className="camera-live-button" disabled={cameraStarting || screenCapturePending || ipCameraConnected || Boolean(embeddedCamera)} onClick={cameraActive ? stopCamera : startCamera}>{cameraActive ? 'Ngắt webcam' : cameraStarting ? 'Đang mở...' : 'Webcam'}</button>{(ipCameraConnected || embeddedCamera) && <button className="camera-live-button" disabled={screenCaptureActive} onClick={disconnectIpCamera}>{embeddedCamera ? 'Ngắt player' : 'Ngắt IP'}</button>}</div></div>
               {!ipCameraConnected && <form className="screen-capture-controls" onSubmit={startScreenCapture}>
                 <div className="screen-capture-row">
                   {(!embeddedCamera || screenCaptureFallback) && <>
                     <label>Màn hình<select aria-label="Màn hình cần chụp" value={screenMonitorIndex} onChange={changeScreenMonitor} disabled={screenCapturePending || screenMonitors.length === 0}><option value="">Chọn màn hình</option>{screenMonitors.map((monitor) => <option key={monitor.index} value={monitor.index}>Màn hình {monitor.index} · {monitor.width}×{monitor.height}</option>)}</select></label>
                     <button className="camera-live-button screen-select-button" type="button" onClick={chooseScreenRegion} disabled={!screenCaptureAvailable || !selectedScreenMonitor || screenCaptureStarting || screenSelectionLoading}>{screenSelectionLoading ? 'Đang chụp màn hình...' : screenRegion ? 'Chọn lại vùng' : 'Chọn vùng MSS'}</button>
                   </>}
-                  <label>Trục vạch<select aria-label="Trục vạch đếm Screen Capture" value={allowedDirection === 'left' || allowedDirection === 'right' ? 'right' : 'down'} onChange={(event) => setAllowedDirection(event.target.value)} disabled={screenCapturePending}><option value="down">Dọc · trên ↕ dưới</option><option value="right">Ngang · trái ↔ phải</option></select></label>
+                  {embeddedCamera && screenCaptureAvailable && !screenCaptureActive && <button className="camera-live-button screen-select-button" type="button" onClick={autoLocateYoutubeRegion} disabled={screenAutoLocating || screenCaptureStarting || screenSelectionLoading || cameraStarting} title="Tự xác định màn hình và vùng pixel của player YouTube rồi chạy YOLO26 qua MSS, không cần khoanh tay">{screenAutoLocating ? 'Đang tìm khung...' : 'Tự tìm khung YouTube (MSS)'}</button>}
+                  <label title="Vạch đếm vuông góc với chiều này. Vượt đèn đỏ chỉ tính xe cắt vạch theo đúng chiều đã chọn.">Chiều xe chạy<select aria-label="Trục vạch đếm Screen Capture" value={allowedDirection} onChange={(event) => setAllowedDirection(event.target.value)} disabled={screenCapturePending}><option value="down">Xe đi từ trên xuống ↓</option><option value="up">Xe đi từ dưới lên ↑</option><option value="right">Xe đi trái sang phải →</option><option value="left">Xe đi phải sang trái ←</option></select></label>
                   <label>Vạch %<input aria-label="Vị trí vạch đếm Screen Capture" type="number" min="10" max="90" value={Math.round(linePosition * 100)} onChange={(event) => setLinePosition(Math.min(0.9, Math.max(0.1, Number(event.target.value) / 100)))} disabled={screenCapturePending} /></label>
                   {embeddedCamera && !screenCaptureFallback
                     ? <button className={`camera-live-button ${screenCaptureActive ? 'screen-stop-button' : 'screen-start-button'}`} type="button" onClick={startYoutubeScreenCapture} disabled={screenCaptureStarting || cameraStarting} title={!aiAvailable ? 'Cần backend FastAPI và Ultralytics hoạt động để chạy nhận diện.' : undefined}>{screenCaptureActive ? 'Dừng Screen Capture' : screenCaptureStarting ? 'Đang khởi chạy...' : 'Tự động nhận diện khung YouTube'}</button>
@@ -1711,10 +1981,10 @@ function App({ auth = null }) {
                 </div>
                 {screenRegion && <div className={`screen-capture-region ${screenRegionNeedsReselect ? 'screen-region-stale' : ''}`}>Màn hình {screenMonitorIndex} · X: {screenRegion.x} · Y: {screenRegion.y} · Width: {screenRegion.width} · Height: {screenRegion.height} pixel vật lý{screenRegionNeedsReselect ? ' · cần chọn lại' : ''}</div>}
                 {embeddedCamera && !screenCaptureFallback && youtubeFrameBounds && <div className="screen-capture-region">Iframe · viewport CSS: X {youtubeFrameBounds.x} · Y {youtubeFrameBounds.y} · {youtubeFrameBounds.width}×{youtubeFrameBounds.height} px · khung {youtubeFrameBounds.pixelWidth}×{youtubeFrameBounds.pixelHeight} device px · DPR {youtubeFrameBounds.devicePixelRatio.toFixed(2)}{youtubeFrameBounds.visible ? '' : ' · tạm dừng ngoài vùng hiển thị'}</div>}
-                <div className="screen-capture-help">{embeddedCamera && !screenCaptureFallback ? 'Tự crop toàn bộ iframe YouTube; tọa độ viewport và DPR cập nhật theo scroll/resize. Chỉ gửi frame khi iframe hiển thị, không crop preview YOLO.' : screenCaptureSetupError || (screenCaptureAvailable ? embeddedCamera ? 'MSS dự phòng: khoanh vùng trên snapshot. Vùng khóa ngay khi thả chuột; khi iframe cuộn/đổi kích thước, MSS đồng bộ theo tọa độ màn hình và tạm dừng nếu iframe khuất.' : 'MSS: kéo khoanh vùng trên ảnh màn hình. Tọa độ pixel vật lý được khóa ngay khi thả chuột; chỉ đổi lại bằng nút Chọn lại vùng.' : 'Screen Capture cần MSS, Ultralytics và quyền truy cập desktop trong backend.')}</div>
+                <div className="screen-capture-help">{embeddedCamera && !screenCaptureFallback ? 'Tự crop toàn bộ iframe YouTube; tọa độ viewport và DPR cập nhật theo scroll/resize. Chỉ gửi frame khi iframe hiển thị, không crop preview YOLO.' : screenCaptureSetupError || (screenCaptureAvailable ? embeddedCamera ? 'MSS: bấm “Tự tìm khung YouTube (MSS)” để hệ thống tự xác định vùng (player nháy màu khoảng nửa giây), hoặc khoanh vùng trên snapshot. Khi iframe cuộn/đổi kích thước, MSS đồng bộ theo tọa độ màn hình và tạm dừng nếu iframe khuất.' : 'MSS: kéo khoanh vùng trên ảnh màn hình. Tọa độ pixel vật lý được khóa ngay khi thả chuột; chỉ đổi lại bằng nút Chọn lại vùng.' : 'Screen Capture cần MSS, Ultralytics và quyền truy cập desktop trong backend.')}</div>
               </form>}
-              {!ipCameraConnected && !embeddedCamera && !screenCaptureActive && <form className="camera-source-controls" onSubmit={connectIpCamera}><select aria-label="Camera giao thông công khai" value={selectedPublicCamera?.url || ''} onChange={(event) => setIpCameraUrl(event.target.value)} disabled={cameraStarting || cameraActive || screenCapturePending}><option value="">Chọn camera công khai</option>{publicCameraSources.map((camera) => <option key={camera.url} value={camera.url}>{camera.name}</option>)}</select><input type="password" autoComplete="off" value={ipCameraUrl} onChange={(event) => setIpCameraUrl(event.target.value)} placeholder="rtsp://camera.local/stream" aria-label="URL camera RTSP hoặc HTTP" disabled={cameraStarting || cameraActive || screenCapturePending} /><button className="camera-live-button" type="submit" disabled={cameraStarting || cameraActive || screenCapturePending || (!aiAvailable && selectedPublicCamera?.type !== 'embed') || !ipCameraUrl.trim()}>{cameraStarting ? 'Đang kết nối...' : selectedPublicCamera?.type === 'embed' ? 'Mở camera' : 'Kết nối IP'}</button></form>}
-              <div className="camera-source-note">{embeddedCamera ? <>Nguồn: <a href={embeddedCamera.sourcePage} target="_blank" rel="noreferrer">0511.vn</a> · <a href={`https://www.youtube.com/watch?v=${embeddedCamera.url.split('/embed/')[1].split('?')[0]}`} target="_blank" rel="noreferrer">YouTube</a>{screenCaptureActive && screenCaptureTransport === 'region' ? ' · CropTarget theo khung iframe' : screenCaptureActive && screenRegion ? ` · MSS màn hình ${screenMonitorIndex}: (${screenRegion.x}, ${screenRegion.y}) ${screenRegion.width}×${screenRegion.height}` : ''}</> : screenCaptureActive && screenRegion ? `MSS màn hình ${screenMonitorIndex}: (${screenRegion.x}, ${screenRegion.y}) ${screenRegion.width}×${screenRegion.height}` : ipCameraConnected ? 'Nguồn camera do người vận hành kết nối' : <>Danh sách camera từ <a href="https://camera.0511.vn/camera.html" target="_blank" rel="noreferrer">0511.vn</a></>}</div>
+              {!ipCameraConnected && !embeddedCamera && !screenCaptureActive && <form className="camera-source-controls" onSubmit={connectIpCamera}><select aria-label="Camera giao thông công khai" value={selectedPublicCamera?.url || ''} onChange={(event) => setIpCameraUrl(event.target.value)} disabled={cameraStarting || cameraActive || screenCapturePending}><option value="">Chọn camera công khai</option>{publicCameraSources.map((camera) => <option key={camera.url} value={camera.url}>{camera.name}</option>)}</select><input type="password" autoComplete="off" value={ipCameraUrl} onChange={(event) => setIpCameraUrl(event.target.value)} placeholder="rtsp://camera.local/stream hoặc https://.../live.m3u8" aria-label="URL camera RTSP, HLS hoặc HTTP" title="Ưu tiên luồng trực tiếp RTSP / HLS (.m3u8) / HTTP mà bạn có quyền dùng: backend đọc thẳng khung hình gốc, không dính giao diện trình phát" disabled={cameraStarting || cameraActive || screenCapturePending} /><button className="camera-live-button" type="submit" disabled={cameraStarting || cameraActive || screenCapturePending || (!aiAvailable && selectedPublicCamera?.type !== 'embed') || !ipCameraUrl.trim()}>{cameraStarting ? 'Đang kết nối...' : selectedPublicCamera?.type === 'embed' ? 'Mở camera' : 'Kết nối IP'}</button></form>}
+              <div className="camera-source-note">{embeddedCamera ? <>Nguồn: <a href={embeddedCamera.sourcePage} target="_blank" rel="noreferrer">0511.vn</a> · <a href={`https://www.youtube.com/watch?v=${embeddedCamera.url.split('/embed/')[1].split('?')[0]}`} target="_blank" rel="noreferrer">YouTube</a>{screenCaptureActive && screenCaptureTransport === 'region' ? ' · CropTarget theo khung iframe' : screenCaptureActive && screenRegion ? ` · MSS màn hình ${screenMonitorIndex}: (${screenRegion.x}, ${screenRegion.y}) ${screenRegion.width}×${screenRegion.height}` : ''}</> : screenCaptureActive && screenRegion ? `MSS màn hình ${screenMonitorIndex}: (${screenRegion.x}, ${screenRegion.y}) ${screenRegion.width}×${screenRegion.height}` : ipCameraConnected ? 'Nguồn camera do người vận hành kết nối' : <>Danh sách camera từ <a href="https://camera.0511.vn/camera.html" target="_blank" rel="noreferrer">0511.vn</a> · Nếu có quyền dùng luồng RTSP/HLS trực tiếp của camera, hãy nhập URL đó: YOLO nhận khung hình gốc, không qua trình phát YouTube.</>}</div>
               <div className="direction-config">
                 <div className="direction-config-row">
                   <label>Mã camera<input aria-label="Mã camera cấu hình" value={cameraId} onChange={(event) => setCameraId(event.target.value)} placeholder="camera-01" maxLength={128} /></label>
@@ -1726,22 +1996,32 @@ function App({ auth = null }) {
                   <button type="button" className="camera-live-button direction-draw-button" onClick={beginDirectionZoneDrawing} disabled={Boolean(directionDrawStage)}><PencilLine size={12} />Vẽ ROI chiều</button>
                   {directionDrawStage === 'polygon' && <button type="button" className="camera-live-button" onClick={finishDirectionPolygon}>Hoàn tất polygon</button>}
                   {directionDrawStage && <button type="button" className="camera-live-button" onClick={cancelDirectionZoneDrawing}>Hủy vẽ</button>}
+                  {!directionDrawStage && (directionZones.length > 0 || laneZones.length > 0) && <button type="button" className="camera-live-button screen-stop-button" onClick={deleteAllZones} disabled={cameraConfigSaving} title="Xóa và lưu ngay: mọi ROI chiều và vùng làn của camera này"><Trash2 size={12} />Xóa tất cả vùng</button>}
                 </div>
-                {directionZones.length > 0 && <div className="direction-zone-list">{directionZones.map((zone) => <div className="direction-zone-item" key={zone.id}><span><i />{zone.name} · vector đã cấu hình</span><button type="button" aria-label={`Xóa ROI ${zone.name}`} onClick={() => setDirectionZones((zones) => zones.filter((item) => item.id !== zone.id))}><Trash2 size={12} /></button></div>)}</div>}
+                <DirectionSettingsPanel settings={directionSettings} onChange={setDirectionSettings} debug={directionDebug} onDebugChange={setDirectionDebug} disabled={analysisState === 'queued' || analysisState === 'running'} />
+                {directionZones.length > 0 && <div className="direction-zone-list">{directionZones.map((zone) => <div className="direction-zone-item" key={zone.id}><span><i />{zone.name} · vector đã cấu hình</span><button type="button" aria-label={`Xóa ROI ${zone.name}`} onClick={() => deleteDirectionZone(zone.id)} disabled={cameraConfigSaving}><Trash2 size={12} /></button></div>)}</div>}
                 <div className="direction-config-row">
                   <label>Tên làn<input aria-label="Tên vùng làn" value={laneName} onChange={(event) => setLaneName(event.target.value)} maxLength={80} /></label>
                   <span className="lane-class-options" role="group" aria-label="Loại xe được phép trong làn">{LANE_CLASS_OPTIONS.map((option) => <label key={option.value}><input type="checkbox" checked={laneClasses.includes(option.value)} onChange={() => toggleLaneClass(option.value)} disabled={Boolean(directionDrawStage)} />{option.label}</label>)}</span>
                   <button type="button" className="camera-live-button direction-draw-button" onClick={beginLaneZoneDrawing} disabled={Boolean(directionDrawStage)}><PencilLine size={12} />Vẽ vùng làn</button>
                   {directionDrawStage === 'lane-polygon' && <button type="button" className="camera-live-button" onClick={finishLanePolygon}>Hoàn tất vùng làn</button>}
                 </div>
-                {laneZones.length > 0 && <div className="direction-zone-list">{laneZones.map((zone, index) => <div className="direction-zone-item lane-zone-item" key={`lane-${index}-${zone.name}`}><span><i />{zone.name} · chỉ {zone.allowed_classes.map((value) => LANE_CLASS_OPTIONS.find((option) => option.value === value)?.label || value).join(', ')}</span><button type="button" aria-label={`Xóa vùng làn ${zone.name}`} onClick={() => setLaneZones((zones) => zones.filter((_, itemIndex) => itemIndex !== index))}><Trash2 size={12} /></button></div>)}</div>}
-                <div className="direction-config-help">{directionDrawStage === 'lane-polygon' ? 'Bấm các đỉnh của vùng làn trên video (ít nhất 3 điểm), rồi bấm Hoàn tất vùng làn. Xe không thuộc loại được chọn đi vào làn sẽ bị ghi nhận "Đi sai làn".' : directionDrawStage === 'polygon' ? 'Bấm các đỉnh polygon trên video, ít nhất 3 điểm; tránh bao gồm khu vực giao lộ/quay đầu.' : directionDrawStage === 'direction-start' ? 'Bấm điểm bắt đầu của mũi tên, sau đó chọn điểm kết thúc theo chiều lưu thông hợp lệ.' : directionDrawStage === 'direction-end' ? 'Bấm điểm kết thúc theo hướng xe được phép đi.' : 'ROI và vector được lưu theo mã camera; vùng giao lộ hoặc quay đầu nên được loại khỏi ROI để tránh cảnh báo nhầm.'}</div>
+                {laneZones.length > 0 && <div className="direction-zone-list">{laneZones.map((zone, index) => <div className="direction-zone-item lane-zone-item" key={`lane-${index}-${zone.name}`}><span><i />{zone.name} · chỉ {zone.allowed_classes.map((value) => LANE_CLASS_OPTIONS.find((option) => option.value === value)?.label || value).join(', ')}</span><button type="button" aria-label={`Xóa vùng làn ${zone.name}`} onClick={() => deleteLaneZone(index)} disabled={cameraConfigSaving}><Trash2 size={12} /></button></div>)}</div>}
+                <div className="direction-config-help">{directionDrawStage === 'lane-polygon' ? 'Bấm các đỉnh của vùng làn trên video (ít nhất 3 điểm), rồi bấm Hoàn tất vùng làn. Xe không thuộc loại được chọn đi vào làn sẽ bị ghi nhận "Đi sai làn".' : directionDrawStage === 'polygon' ? 'Bấm các đỉnh polygon trên video, ít nhất 3 điểm; tránh bao gồm khu vực giao lộ/quay đầu.' : directionDrawStage === 'direction-start' ? 'Bấm điểm bắt đầu của mũi tên, sau đó chọn điểm kết thúc theo chiều lưu thông hợp lệ.' : directionDrawStage === 'direction-end' ? 'Bấm điểm kết thúc theo hướng xe được phép đi.' : 'Chỉnh ROI: kéo các chấm tròn ở đỉnh polygon hoặc hai đầu mũi tên ngay trên khung hình; bấm đúp đỉnh để xóa, bấm đúp cạnh để thêm đỉnh. Thêm, chỉnh và xóa vùng đều được lưu ngay theo mã camera (nút thùng rác xóa hẳn vùng đó). Vùng giao lộ hoặc quay đầu nên được loại khỏi ROI để tránh cảnh báo nhầm.'}</div>
               </div>
               <div className="camera-stage-grid">
               <div className="camera-stage source-stage">
                 <div className="camera-stage-heading"><span>NGUỒN CAMERA</span><strong className={liveCameraActive ? 'status-live' : ''}>{liveCameraActive ? 'ĐANG HOẠT ĐỘNG' : 'CHƯA KẾT NỐI'}</strong></div>
-              <div className={`camera-frame ${embeddedCamera && screenCaptureActive && screenCapturePinned ? 'camera-frame-pinned' : ''}`}>
-                {embeddedCamera ? <><iframe ref={youtubePlayerRef} className="public-camera-player" src={embeddedCamera.url} title={embeddedCamera.name} allow="autoplay; encrypted-media; picture-in-picture; web-share" referrerPolicy="strict-origin-when-cross-origin" allowFullScreen /><div className="video-mode-badge">PLAYER NHÚNG · 0511.VN · YOUTUBE</div></> : screenCaptureActive ? <><img className="ip-camera-frame" src={screenCaptureFrameUrl || undefined} alt="Khung hình màn hình đã được YOLO và ByteTrack phân tích" /><div className="video-mode-badge"><Activity size={13} /> YOLO26 · SCREEN CAPTURE · {screenCaptureStats?.count || 0} XE · {screenCaptureStats?.fps || 0} FPS · {screenCaptureStats?.violations || 0} SỰ KIỆN</div></> : ipCameraConnected ? <><img className="ip-camera-frame" src={ipCameraFrameUrl || undefined} alt="Khung hình camera IP trực tiếp đã gắn nhãn nhận diện" /><div className="video-mode-badge"><Activity size={13} /> YOLO26 · CAMERA IP {liveStats ? `· ${liveStats.count} phương tiện` : ''}</div></> : cameraActive ? <><video ref={cameraVideoRef} className="camera-live-video" autoPlay muted playsInline aria-label="Luồng camera trực tiếp" /><canvas ref={cameraCanvasRef} className="camera-live-overlay" /><div className="video-mode-badge"><Activity size={13} /> YOLO26 · WEBCAM {liveStats ? `· ${liveStats.count} phương tiện` : ''}</div></> : selectedFile ? <><video
+              <div className={`camera-frame ${screenCapturePinned ? 'camera-frame-pinned' : ''}`}>
+                {embeddedCamera ? <>
+                  <CctvBar channel="CAM 01" name={embeddedCamera.name} tone="live" status="LIVE · YOUTUBE">
+                    <button type="button" className="cctv-button" aria-pressed={playerUnlocked} onClick={() => setPlayerUnlocked((current) => !current)} title={playerUnlocked ? 'Khóa lại: chuột không còn tác động vào player' : 'Tạm cho phép dùng chuột trong player (chọn chất lượng, bấm phát). Tự khóa lại sau 20 giây.'}>{playerUnlocked ? 'KHÓA LẠI' : 'TƯƠNG TÁC'}</button>
+                  </CctvBar>
+                  <div className="cctv-view">
+                    <iframe ref={youtubePlayerRef} className="public-camera-player" src={youtubeEmbedUrl(embeddedCamera.url, window.location.origin)} title={embeddedCamera.name} allow="autoplay; encrypted-media" referrerPolicy="strict-origin-when-cross-origin" tabIndex={-1} />
+                    {!playerUnlocked && <div className="player-shield" aria-hidden="true" />}
+                  </div>
+                </> : screenCaptureActive ? <><img ref={liveFrameRef} className="ip-camera-frame" src={screenCaptureFrameUrl || undefined} alt="Khung hình màn hình đã được YOLO và ByteTrack phân tích" /><RoiOverlay targetRef={liveFrameRef} zones={directionZones} laneZones={laneZones} draft={directionDraft} drawStage={directionDrawStage} onDrawPoint={handleRoiDrawPoint} onDrawMove={handleRoiDrawMove} onZonesChange={setDirectionZones} onEditEnd={handleRoiEditEnd} /><div className="video-mode-badge"><Activity size={13} /> YOLO26 · SCREEN CAPTURE · {screenCaptureStats?.count || 0} XE · {screenCaptureStats?.fps || 0} FPS · {screenCaptureStats?.violations || 0} SỰ KIỆN</div></> : ipCameraConnected ? <><img ref={liveFrameRef} className="ip-camera-frame" src={ipCameraFrameUrl || undefined} alt="Khung hình camera IP trực tiếp đã gắn nhãn nhận diện" /><RoiOverlay targetRef={liveFrameRef} zones={directionZones} laneZones={laneZones} draft={directionDraft} drawStage={directionDrawStage} onDrawPoint={handleRoiDrawPoint} onDrawMove={handleRoiDrawMove} onZonesChange={setDirectionZones} onEditEnd={handleRoiEditEnd} /><div className="video-mode-badge"><Activity size={13} /> YOLO26 · CAMERA IP {liveStats ? `· ${liveStats.count} phương tiện` : ''}</div></> : cameraActive ? <><video ref={cameraVideoRef} className="camera-live-video" autoPlay muted playsInline aria-label="Luồng camera trực tiếp" /><canvas ref={cameraCanvasRef} className="camera-live-overlay" /><div className="video-mode-badge"><Activity size={13} /> YOLO26 · WEBCAM {liveStats ? `· ${liveStats.count} phương tiện` : ''}</div></> : selectedFile ? <><video
                   ref={analysisPreviewVideoRef}
                   className={`video-preview ${lightRoiSelecting || directionDrawStage ? 'video-roi-selecting' : ''}`}
                   src={analysisResult ? apiMediaUrl(analysisResult.annotated_video_url) : selectedFile.url}
@@ -1774,44 +2054,7 @@ function App({ auth = null }) {
                       height: `${(roi.y2 - roi.y1) * content.height}px`,
                     };
                   })()}
-                />}{(directionZones.length > 0 || laneZones.length > 0 || directionDraft.polygon.length > 0 || directionDraft.directionStart) && <svg
-                  className="direction-overlay"
-                  viewBox="0 0 1000 1000"
-                  preserveAspectRatio="none"
-                  data-layout-version={videoLayoutVersion}
-                  style={(() => {
-                    const video = analysisPreviewVideoRef.current;
-                    const content = getVideoContentRect(video);
-                    const frame = video?.parentElement?.getBoundingClientRect();
-                    if (!content || !frame) return {};
-                    return {
-                      left: `${content.left - frame.left}px`,
-                      top: `${content.top - frame.top}px`,
-                      width: `${content.width}px`,
-                      height: `${content.height}px`,
-                    };
-                  })()}
-                  aria-hidden="true"
-                >
-                  <defs><marker id="direction-arrow" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0,0 L0,6 L7,3 z" /></marker></defs>
-                  {laneZones.map((zone, index) => <g className="lane-zone-shape" key={`lane-shape-${index}`}>
-                    <polygon points={zone.polygon.map(([x, y]) => `${x * 1000},${y * 1000}`).join(' ')} />
-                    <text x={zone.polygon[0][0] * 1000} y={zone.polygon[0][1] * 1000}>{zone.name}</text>
-                  </g>)}
-                  {directionZones.map((zone) => <g className="direction-zone-shape" key={zone.id}>
-                    <polygon points={zone.polygon.map(([x, y]) => `${x * 1000},${y * 1000}`).join(' ')} />
-                    <line x1={zone.direction_start[0] * 1000} y1={zone.direction_start[1] * 1000} x2={zone.direction_end[0] * 1000} y2={zone.direction_end[1] * 1000} markerEnd="url(#direction-arrow)" />
-                    <text x={zone.polygon[0][0] * 1000} y={zone.polygon[0][1] * 1000}>{zone.name}</text>
-                  </g>)}
-                  {directionDraft.polygon.length > 0 && <g className="direction-zone-draft">
-                    <polyline points={directionDraft.polygon.map(([x, y]) => `${x * 1000},${y * 1000}`).join(' ')} />
-                    {directionDraft.polygon.map(([x, y], index) => <circle key={`polygon-${index}`} cx={x * 1000} cy={y * 1000} r="7" />)}
-                  </g>}
-                  {directionDraft.directionStart && <g className="direction-vector-draft">
-                    <circle cx={directionDraft.directionStart[0] * 1000} cy={directionDraft.directionStart[1] * 1000} r="9" />
-                    {directionDraft.directionEnd && <line x1={directionDraft.directionStart[0] * 1000} y1={directionDraft.directionStart[1] * 1000} x2={directionDraft.directionEnd[0] * 1000} y2={directionDraft.directionEnd[1] * 1000} markerEnd="url(#direction-arrow)" />}
-                  </g>}
-                </svg>}</> : <>
+                />}<RoiOverlay targetRef={analysisPreviewVideoRef} zones={directionZones} laneZones={laneZones} draft={directionDraft} drawStage={directionDrawStage} onDrawPoint={handleRoiDrawPoint} onDrawMove={handleRoiDrawMove} onZonesChange={setDirectionZones} onEditEnd={handleRoiEditEnd} /></> : <>
                   <div className="camera-empty-state">
                     <div className="camera-empty-icon"><Camera size={30} /></div>
                     <strong>Chưa có nguồn camera</strong>
@@ -1823,23 +2066,25 @@ function App({ auth = null }) {
               </div>
               </div>
               <video ref={screenCaptureVideoRef} className="screen-capture-source" muted playsInline aria-hidden="true" tabIndex={-1} />
-              {screenCaptureActive && embeddedCamera && <div className="camera-stage result-stage"><div className="camera-stage-heading"><span>KẾT QUẢ YOLO26</span><strong className="status-live">{screenCaptureStats?.fps || 0} FPS</strong></div><div className={`screen-capture-preview ${screenCapturePinned ? 'screen-capture-preview-pinned' : ''}`}><img className="ip-camera-frame" src={screenCaptureFrameUrl || undefined} alt="Khung video đã được YOLO và ByteTrack phân tích" /><div className="video-mode-badge"><Activity size={13} /> YOLO26 · {screenCaptureStats?.device || '...'} · {screenCaptureStats?.count || 0} XE · {screenCaptureStats?.fps || 0} FPS</div></div></div>}
+              {screenCaptureActive && embeddedCamera && <div className="camera-stage result-stage"><div className="camera-stage-heading"><span>KẾT QUẢ YOLO26</span><strong className="status-live">{screenCaptureStats?.fps || 0} FPS</strong></div><div className={`screen-capture-preview ${screenCapturePinned ? 'screen-capture-preview-pinned' : ''}`}><CctvBar channel="AI" name="YOLO26 + ByteTrack" tone="ai" status={`${screenCaptureStats?.device || '...'} · ${screenCaptureStats?.count || 0} XE · ${screenCaptureStats?.fps || 0} FPS · ${screenCaptureStats?.violations || 0} SỰ KIỆN`} /><div className="cctv-view"><img ref={liveFrameRef} className="ip-camera-frame" src={screenCaptureFrameUrl || undefined} alt="Khung video đã được YOLO và ByteTrack phân tích" /><RoiOverlay targetRef={liveFrameRef} zones={directionZones} laneZones={laneZones} draft={directionDraft} drawStage={directionDrawStage} onDrawPoint={handleRoiDrawPoint} onDrawMove={handleRoiDrawMove} onZonesChange={setDirectionZones} onEditEnd={handleRoiEditEnd} /></div></div></div>}
               </div>
-              {screenCaptureActive && <div className="screen-capture-stats"><span>{screenCaptureStats?.tracks || 0} track tích lũy</span><span>{screenCaptureStats?.crossed || 0} xe qua vạch</span>{screenCaptureTransport === 'mss' && screenCaptureStats?.visible === false && <strong>Đang tạm dừng: iframe khuất hoặc ngoài màn hình đã chọn</strong>}<strong>{screenCaptureStats?.violations || 0} sự kiện cần rà soát</strong>{screenCaptureEvents.slice(-3).reverse().map((item, index) => <span key={`${item.track_id}-${item.type}-${index}`}>{item.type} · {item.vehicle} #{item.track_id}{item.plate ? ` · ${item.plate}` : ''}</span>)}</div>}
+              {screenCaptureActive && <div className="screen-capture-stats"><span>{screenCaptureStats?.tracks || 0} track tích lũy</span><span>{screenCaptureStats?.crossed || 0} xe qua vạch</span>{screenCaptureTransport === 'mss' && screenCaptureStats?.visible === false && <strong>Đang tạm dừng: iframe khuất hoặc ngoài màn hình đã chọn</strong>}<strong>{screenCaptureStats?.violations || 0} sự kiện cần rà soát</strong>{screenCaptureEvents.slice(-3).reverse().map((item, index) => <span key={`${item.track_id}-${item.type}-${index}`}>{item.type} · {item.vehicle} #{item.track_id}</span>)}</div>}
               {selectedFile && <div className="selected-video">
                 <div className="selected-video-file"><FileVideo2 size={16} /><span title={selectedFile.name}>{selectedFile.name}</span><button aria-label="Đóng video đã chọn" onClick={() => { setSelectedFile(null); setLightRoi(null); setLightRoiSelecting(false); setLightRoiDraft(null); setUploadState('idle'); setAnalysisJobId(''); setAnalysisResult(null); setAnalysisState('idle'); }}><X size={15} /></button></div>
                 <div className="analysis-controls">
-                  <label>Trục vạch đếm<select value={allowedDirection === 'left' || allowedDirection === 'right' ? 'right' : 'down'} onChange={(event) => setAllowedDirection(event.target.value)} disabled={analysisState === 'queued' || analysisState === 'running'}><option value="down">Dọc · trên ↕ dưới</option><option value="right">Ngang · trái ↔ phải</option></select></label>
+                  <label title="Vạch đếm vuông góc với chiều này. Vượt đèn đỏ chỉ tính xe cắt vạch theo đúng chiều đã chọn.">Chiều xe chạy<select value={allowedDirection} onChange={(event) => setAllowedDirection(event.target.value)} disabled={analysisState === 'queued' || analysisState === 'running'}><option value="down">Xe đi từ trên xuống ↓</option><option value="up">Xe đi từ dưới lên ↑</option><option value="right">Xe đi trái sang phải →</option><option value="left">Xe đi phải sang trái ←</option></select></label>
                   <label className="line-control">Vạch đếm {Math.round(linePosition * 100)}%<input type="range" min="0.2" max="0.8" step="0.01" value={linePosition} onChange={(event) => setLinePosition(Number(event.target.value))} disabled={analysisState === 'queued' || analysisState === 'running'} /></label>
                   <button className="upload-video-button video-roi-button" type="button" onClick={() => { setLightRoiSelecting((current) => !current); setLightRoiDraft(null); lightRoiDragRef.current = null; }} disabled={analysisState === 'queued' || analysisState === 'running'}>{lightRoiSelecting ? 'Hủy khoanh vùng' : lightRoi ? 'Chọn lại vùng đèn' : 'Khoanh vùng đèn'}</button>
+                  <button className="upload-video-button video-roi-button" type="button" onClick={autoDetectLightRoi} disabled={!aiAvailable || lightRoiDetecting || analysisState === 'queued' || analysisState === 'running'} title="Backend tự nhận diện cột đèn và bóng đèn đỏ trong video đã tải lên">{lightRoiDetecting ? 'Đang tìm đèn...' : 'Tự tìm vùng đèn'}</button>
+                  {lightRoi && <label className="red-light-both" title="Bật khi hai chiều xe cùng chịu một pha đèn: xe cắt vạch theo chiều ngược lại trong lúc đèn đỏ cũng bị ghi nhận. Nên đặt vạch đếm ngay phía sau vạch dừng, không đặt trùng chỗ xe đang dừng chờ."><input type="checkbox" checked={redLightBothDirections} onChange={(event) => setRedLightBothDirections(event.target.checked)} disabled={analysisState === 'queued' || analysisState === 'running'} />Đèn đỏ cả hai chiều</label>}
                   {lightRoi && <button className="upload-video-button" type="button" onClick={() => setLightRoi(null)} disabled={analysisState === 'queued' || analysisState === 'running'}>Xóa vùng đèn</button>}
                   <button className="upload-video-button" disabled={uploadState === 'uploading' || uploadState === 'uploaded'} onClick={uploadVideo}>{uploadState === 'uploaded' ? <><Check size={12} /> Đã tải lên</> : uploadState === 'uploading' ? 'Đang tải...' : <><Upload size={12} /> Tải lên</>}</button>
                   {uploadState === 'uploaded' && <button className="analyze-button" disabled={!aiAvailable || analysisState === 'queued' || analysisState === 'running'} onClick={startAnalysis}>{analysisState === 'queued' || analysisState === 'running' ? <><LoaderCircle className="spin" size={13} /> {analysisProgress}%</> : <><Play size={13} /> Chạy YOLO26</>}</button>}
                 </div>
-                {lightRoiSelecting && <div className="video-roi-help">Kéo chuột khoanh sát bóng đèn tín hiệu trong khung video, sau đó tải lên và chạy phân tích lại.</div>}
-                {!lightRoi && !lightRoiSelecting && <div className="video-roi-help">Chưa chọn vùng đèn. Nếu cần kiểm tra vượt đèn đỏ, hãy khoanh bóng đèn trên video trước khi chạy phân tích.</div>}
+                {lightRoiSelecting && <div className="video-roi-help">Kéo chuột thành một ô nhỏ ôm sát riêng bóng ĐÈN ĐỎ (bóng trên cùng), không lấy cả cột đèn, biển hiệu hay bầu trời. Nên tua video tới lúc đèn đỏ rồi mới khoanh.</div>}
+                {!lightRoi && !lightRoiSelecting && <div className="video-roi-help">Chưa chọn vùng đèn. Nếu cần kiểm tra vượt đèn đỏ: bấm “Tự tìm vùng đèn” (sau khi tải lên), hoặc “Khoanh vùng đèn” rồi kéo một ô nhỏ ôm sát bóng đèn đỏ.</div>}
                 {analysisState === 'queued' || analysisState === 'running' ? <div className="analysis-progress"><span>{analysisState === 'queued' ? 'Đang chờ xử lý' : 'YOLO26 + ByteTrack đang phân tích'}</span><progress max="100" value={analysisProgress} />{analysisJobId && <button type="button" className="upload-video-button" onClick={cancelAnalysis}>Hủy</button>}</div> : null}
-                {analysisResult && <div className="analysis-results"><div className="analysis-result-heading"><strong>{analysisResult.result.vehicles_crossed} xe qua vạch</strong><span>{analysisResult.result.vehicles_detected} track · {analysisResult.result.processing_fps} FPS</span><span className="review-tag">{analysisResult.result.violation_candidates.length} cần rà soát</span></div>{analysisResult.result.violation_candidates.slice(0, 3).map((event) => <div className="candidate-row" key={`${event.track_id}-${event.frame}`}>{event.type} · {event.vehicle} #{event.track_id}{event.plate ? ` · ${event.plate}` : ''} · {event.time_seconds}s</div>)}{analysisResult.result.feature_status?.red_light === 'requires_roi' && <div className="video-roi-help">Kết quả này chưa kiểm tra đèn đỏ vì chưa cấu hình vùng đèn.</div>}{analysisResult.result.feature_status?.wrong_way === 'requires_roi' && <div className="video-roi-help">Chưa kiểm tra đi ngược chiều: hãy vẽ và lưu ít nhất một ROI có vector hướng cho camera.</div>}{analysisResult.result.direction_review_tracks?.length > 0 && <div className="video-roi-help">{analysisResult.result.direction_review_tracks.length} track có chuyển động không rõ hướng; đã giữ trạng thái cần rà soát, không tính là vi phạm.</div>}<a href={apiMediaUrl(analysisResult.annotated_video_url)} target="_blank" rel="noreferrer">Mở video kết quả <ArrowUpRight size={13} /></a></div>}
+                {analysisResult && <div className="analysis-results"><div className="analysis-result-heading"><strong>{analysisResult.result.vehicles_crossed} xe qua vạch</strong><span>{analysisResult.result.vehicles_detected} track · {analysisResult.result.processing_fps} FPS</span>{analysisResult.result.vehicles_by_class && <span title="Mỗi phương tiện tính một lần theo loại xuất hiện nhiều nhất; bỏ qua nhận diện chập chờn dưới 12 khung">Đếm {analysisResult.result.vehicles_counted} xe: {analysisResult.result.vehicles_by_class.car} ô tô · {analysisResult.result.vehicles_by_class.motorcycle} xe máy · {analysisResult.result.vehicles_by_class.bus} xe buýt · {analysisResult.result.vehicles_by_class.truck} xe tải</span>}<span className="review-tag">{analysisResult.result.violation_candidates.length} cần rà soát</span></div>{analysisResult.result.violation_candidates.slice(0, 3).map((event) => <div className="candidate-row" key={`${event.track_id}-${event.frame}`}>{event.type} · {event.vehicle} #{event.track_id} · {event.time_seconds}s</div>)}{analysisResult.result.feature_status?.red_light === 'requires_roi' && <div className="video-roi-help">Kết quả này chưa kiểm tra đèn đỏ vì chưa cấu hình vùng đèn.</div>}{analysisResult.result.feature_status?.red_light === 'configured' && !analysisResult.result.violation_candidates.some((event) => event.type === 'Vượt đèn đỏ') && <div className="video-roi-help">Không ghi nhận vượt đèn đỏ. Vượt đèn đỏ chỉ tính xe cắt vạch đếm theo “Chiều xe chạy” đã chọn trong lúc vùng đèn đang đỏ: hãy kiểm tra chiều xe chạy và đặt vạch đếm ngay phía sau vạch dừng (xe phải chạy hẳn qua vạch mới được tính).</div>}{analysisResult.result.feature_status?.wrong_way === 'requires_roi' && <div className="video-roi-help">Chưa kiểm tra đi ngược chiều: hãy vẽ và lưu ít nhất một ROI có vector hướng cho camera.</div>}<DirectionDebugTable result={analysisResult.result} />{analysisResult.result.direction_review_tracks?.length > 0 && <div className="video-roi-help">{analysisResult.result.direction_review_tracks.length} track có chuyển động không rõ hướng; đã giữ trạng thái cần rà soát, không tính là vi phạm.</div>}<a href={apiMediaUrl(analysisResult.annotated_video_url)} target="_blank" rel="noreferrer">Mở video kết quả <ArrowUpRight size={13} /></a></div>}
               </div>}
             </article>
 
@@ -1882,6 +2127,7 @@ function App({ auth = null }) {
           )}
         </div>
       </main>
+      {screenMarker && <div className="screen-locate-marker" aria-hidden="true" style={{ left: `${screenMarker.left}px`, top: `${screenMarker.top}px`, width: `${screenMarker.width}px`, height: `${screenMarker.height}px`, background: screenMarker.color }} />}
       {selectedEvent && <EventVideoModal key={selectedEvent.event_id} event={selectedEvent} onClose={() => setSelectedEvent(null)} />}
       {screenSelectionOpen && <div className="screen-selection-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) closeScreenSelection(); }}>
         <section className="screen-selection-dialog" role="dialog" aria-modal="true" aria-labelledby="screen-selection-title">

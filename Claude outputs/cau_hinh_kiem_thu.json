@@ -1,0 +1,181 @@
+{
+ "_ghi_chu": "Cấu hình đã dùng khi kiểm thử. Tọa độ chuẩn hóa 0..1 theo khung hình. allowed_direction/line_position là trục và vị trí vạch đếm.",
+ "di_nguoc_chieu.mp4": {
+  "allowed_direction": "down",
+  "line_position": 0.6,
+  "direction_zones": [
+   {
+    "id": "db95f945-fa3c-44be-a200-368474d5dac7",
+    "name": "Làn 1",
+    "polygon": [
+     [
+      0.20599053730063216,
+      0.37600530825873796
+     ],
+     [
+      0.5890334635887139,
+      0.24463817697966173
+     ],
+     [
+      0.7006286631449409,
+      0.461796317456863
+     ],
+     [
+      0.2195629466481338,
+      0.7272119133918479
+     ],
+     [
+      0.20146642002722237,
+      0.3733243839647305
+     ]
+    ],
+    "direction_start": [
+     0.21353075193207255,
+     0.5234583943846837
+    ],
+    "direction_end": [
+     0.6252265168305368,
+     0.3465147319418313
+    ]
+   }
+  ]
+ },
+ "vuot_den_do.mp4": {
+  "allowed_direction": "up",
+  "line_position": 0.58,
+  "light_roi": [
+   0.488,
+   0.118,
+   0.518,
+   0.17
+  ]
+ },
+ "di_sai_lan.mp4": {
+  "allowed_direction": "up",
+  "line_position": 0.5,
+  "lane_zones": [
+   {
+    "name": "BUS ONLY",
+    "allowed_classes": [
+     "bus"
+    ],
+    "polygon": [
+     [
+      0.33,
+      0.5
+     ],
+     [
+      0.405,
+      0.5
+     ],
+     [
+      0.26,
+      0.98
+     ],
+     [
+      0.0,
+      0.98
+     ],
+     [
+      0.0,
+      0.9
+     ]
+    ]
+   },
+   {
+    "name": "CAR ONLY",
+    "allowed_classes": [
+     "car"
+    ],
+    "polygon": [
+     [
+      0.42,
+      0.54
+     ],
+     [
+      0.545,
+      0.54
+     ],
+     [
+      0.59,
+      0.98
+     ],
+     [
+      0.33,
+      0.98
+     ]
+    ]
+   },
+   {
+    "name": "MOTORCYCLE ONLY",
+    "allowed_classes": [
+     "motorcycle"
+    ],
+    "polygon": [
+     [
+      0.545,
+      0.54
+     ],
+     [
+      0.7,
+      0.54
+     ],
+     [
+      0.85,
+      0.98
+     ],
+     [
+      0.59,
+      0.98
+     ]
+    ]
+   }
+  ]
+ },
+ "tong_hop_vi_pham.mp4": {
+  "allowed_direction": "up",
+  "line_position": 0.74,
+  "light_roi": [
+   0.472,
+   0.155,
+   0.494,
+   0.2
+  ],
+  "direction_zones": [
+   {
+    "id": "near-right",
+    "name": "Chieu di len",
+    "polygon": [
+     [
+      0.53,
+      0.5
+     ],
+     [
+      1.0,
+      0.5
+     ],
+     [
+      1.0,
+      1.0
+     ],
+     [
+      0.57,
+      1.0
+     ]
+    ],
+    "direction_start": [
+     0.78,
+     0.95
+    ],
+    "direction_end": [
+     0.74,
+     0.55
+    ]
+   }
+  ]
+ },
+ "dem_phuong_tien.mp4": {
+  "allowed_direction": "up",
+  "line_position": 0.3
+ }
+}

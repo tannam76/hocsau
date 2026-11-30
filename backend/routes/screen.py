@@ -22,6 +22,7 @@ from ..schemas import (
     ScreenCaptureRegionUpdate,
     ScreenCaptureRequest,
     ScreenCaptureStopRequest,
+    ScreenLocateRequest,
     frame_exceeds_limits,
 )
 from ..security import (
@@ -30,11 +31,16 @@ from ..security import (
     require_local_screen_client,
     require_physical_screen_coordinates,
 )
+from ..vision.screen_locator import find_marker_rect
 from ..services.live import (
     ai_runtime_available,
+    apply_saved_camera_config,
+    camera_config_revision,
     persist_live_events,
     require_ai_runtime,
+    live_evidence_dir,
     resolve_camera_rules,
+    resolve_direction_settings,
 )
 
 router = APIRouter(dependencies=[Depends(require_api_authorization)])
@@ -86,14 +92,23 @@ def run_screen_capture(session_id: str, region: dict, request: ScreenCaptureRequ
             direction_zones=zones,
             light_roi=light_roi,
             lane_zones=lane_zones,
+            direction_settings=resolve_direction_settings(request.camera_id),
+            evidence_dir=live_evidence_dir(request.camera_id),
         )
         recorder = LiveMp4Recorder(
             session_id,
             f"Screen Capture · {request.camera_id}",
         )
         last_frame_received_at = None
+        config_revision = camera_config_revision(request.camera_id)
         with mss.mss() as capture:
             while not stop_event.is_set():
+                if camera_config_revision(request.camera_id) != config_revision:
+                    # Người dùng vừa lưu ROI/tham số mới cho camera này: áp dụng ngay.
+                    config_revision = camera_config_revision(request.camera_id)
+                    apply_saved_camera_config(
+                        analyzer, request.camera_id, request.allowed_direction, request.line_position,
+                    )
                 with SCREEN_CAPTURE_LOCK:
                     if SCREEN_CAPTURE_STATE["session_id"] != session_id:
                         return
@@ -219,6 +234,43 @@ def get_screen_snapshot(
     )
 
 
+@router.post("/api/screen/locate")
+def locate_screen_marker(request: ScreenLocateRequest, http_request: Request):
+    """Tìm lớp màu đánh dấu (giao diện phủ lên player YouTube) trên mọi màn hình.
+
+    Trả về tọa độ pixel vật lý tương đối với từng màn hình, cùng quy ước với /api/screen/start.
+    """
+    require_local_screen_client(http_request)
+    require_physical_screen_coordinates()
+    if find_spec("mss") is None:
+        raise HTTPException(status_code=503, detail="Chưa cài MSS. Cài dependency từ backend/requirements.txt.")
+    matches = []
+    try:
+        import cv2
+        import mss
+        import numpy as np
+
+        with mss.mss() as capture:
+            for index, monitor in enumerate(capture.monitors[1:], start=1):
+                frame = cv2.cvtColor(np.asarray(capture.grab(monitor)), cv2.COLOR_BGRA2BGR)
+                rect = find_marker_rect(frame, tuple(request.color), cv2, np)
+                if rect is not None:
+                    matches.append({
+                        "monitor_index": index,
+                        **rect,
+                        "monitor": {
+                            "left": monitor["left"],
+                            "top": monitor["top"],
+                            "width": frame.shape[1],
+                            "height": frame.shape[0],
+                        },
+                    })
+    except Exception as error:
+        raise HTTPException(status_code=503, detail=f"Không thể chụp màn hình để tìm khung player: {error}") from error
+    matches.sort(key=lambda match: match["width"] * match["height"], reverse=True)
+    return {"matches": matches}
+
+
 @router.post("/api/screen/start")
 def start_screen_capture(request: ScreenCaptureRequest, http_request: Request):
     require_local_screen_client(http_request)
@@ -248,10 +300,11 @@ def start_screen_capture(request: ScreenCaptureRequest, http_request: Request):
         raise HTTPException(status_code=503, detail=f"Không thể khởi tạo MSS: {error}") from error
 
     with SCREEN_CAPTURE_LOCK:
+        # Chỉ coi là bận khi thật sự còn luồng MSS hoặc WebSocket đang sống. Trạng thái
+        # "running/stopping" còn sót lại sau khi luồng đã chết không được khóa phiên mới.
         if (
             SCREEN_CAPTURE_WEBSOCKET is not None
             or SCREEN_CAPTURE_THREAD is not None and SCREEN_CAPTURE_THREAD.is_alive()
-            or SCREEN_CAPTURE_STATE["status"] in {"starting", "running", "stopping"}
         ):
             raise HTTPException(status_code=409, detail="Screen Capture hiện đang chạy hoặc đang dừng.")
         session_id = str(uuid4())
@@ -469,6 +522,8 @@ async def screen_capture_websocket(websocket: WebSocket):
             direction_zones,
             light_roi,
             lane_zones,
+            direction_settings=resolve_direction_settings(request.camera_id),
+            evidence_dir=live_evidence_dir(request.camera_id),
         )
         recorder = LiveMp4Recorder(
             session_id,
@@ -489,8 +544,15 @@ async def screen_capture_websocket(websocket: WebSocket):
             "status": "running",
         })
         last_frame_received_at = None
+        config_revision = camera_config_revision(request.camera_id)
         while True:
             message = await websocket.receive()
+            if camera_config_revision(request.camera_id) != config_revision:
+                config_revision = camera_config_revision(request.camera_id)
+                await asyncio.to_thread(
+                    apply_saved_camera_config,
+                    analyzer, request.camera_id, request.allowed_direction, request.line_position,
+                )
             if message["type"] == "websocket.disconnect":
                 break
             if message.get("text") is not None:

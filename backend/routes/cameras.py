@@ -13,6 +13,7 @@ from ..services.live import (
     IP_CAMERA,
     WEBCAM,
     IpCameraSession,
+    bump_camera_config_revision,
     get_live_analyzer,
     load_camera_config,
     persist_live_events,
@@ -37,8 +38,10 @@ def save_camera_config(request: CameraConfigRequest):
         request.light_roi,
         updated_at,
         lane_zones=request.lane_zones,
+        direction_settings=request.direction_settings,
     )
-    # Analyzer đang chạy sẽ tự nhận cấu hình mới ở khung hình kế tiếp (không nạp lại model).
+    # Analyzer đang chạy (webcam, camera IP, Screen Capture) nhận cấu hình mới ở khung hình kế tiếp.
+    bump_camera_config_revision(request.camera_id)
     return load_camera_config(request.camera_id)
 
 

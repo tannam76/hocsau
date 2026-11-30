@@ -1,6 +1,5 @@
 """Trạng thái hệ thống, dashboard, lịch sử sự kiện và báo cáo Excel."""
 import os
-import shutil
 from datetime import datetime
 from importlib.util import find_spec
 from pathlib import Path
@@ -9,7 +8,7 @@ from urllib.parse import quote
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from ..config import get_storage, windows_dpi_error
@@ -17,7 +16,7 @@ from ..security import require_api_authorization
 from ..services.live import IP_CAMERA, WEBCAM, ai_runtime_available
 from ..storage import RUN_SOURCE_TYPES
 from ..services.maintenance import cleanup_media
-from ..services.media import find_video
+from ..services.media import evidence_file, find_video
 from ..vision.models import resolve_model_path
 
 public_router = APIRouter()
@@ -38,8 +37,6 @@ def health():
             return False
         return True
 
-    tesseract_path = os.getenv("TESSERACT_CMD", "tesseract")
-    tesseract_available = Path(tesseract_path).is_file() or shutil.which(tesseract_path) is not None
     return {
         "status": "ok",
         "mode": "local-ai" if ai_available else "unavailable",
@@ -55,12 +52,6 @@ def health():
                 and windows_dpi_error() is None
             ),
             "helmet_detection": ai_available and configured_model_exists("TRAFFIC_HELMET_MODEL"),
-            "license_plate_recognition": (
-                ai_available
-                and configured_model_exists("TRAFFIC_PLATE_MODEL")
-                and find_spec("pytesseract") is not None
-                and tesseract_available
-            ),
             "red_light_detection": bool(os.getenv("TRAFFIC_LIGHT_ROI")),
             "lane_rules": bool(os.getenv("TRAFFIC_LANE_ZONES")),
             "excel_report": find_spec("openpyxl") is not None,
@@ -116,7 +107,6 @@ def present_event(event: dict, job_cache: dict) -> dict:
         "id": display_id,
         "event_id": event["event_id"],
         "vehicle": event["vehicle"],
-        "plate": event["plate"] or "Chưa nhận diện",
         "type": event_type,
         "original_type": event["event_type"],
         "time": _format_offset(event["video_offset_seconds"]),
@@ -133,8 +123,27 @@ def present_event(event: dict, job_cache: dict) -> dict:
         "reviewer_note": event["reviewer_note"],
         "reviewed_at": event["reviewed_at"],
         "analysis_stale": event["analysis_stale"],
-        "details": event["details"],
+        "details": {key: value for key, value in event["details"].items() if key != "evidence_image"},
+        "evidence_url": (
+            f"/api/events/{event['event_id']}/evidence"
+            if _evidence_path(event) is not None else None
+        ),
     }
+
+
+def _evidence_path(event: dict) -> Path | None:
+    """Ảnh bằng chứng của sự kiện (chỉ chấp nhận file nằm trong thư mục uploads)."""
+    details = event.get("details") or {}
+    return evidence_file(details.get("evidence_image") if isinstance(details, dict) else None)
+
+
+@router.get("/api/events/{event_id}/evidence")
+def event_evidence(event_id: int):
+    event = get_storage().load_event(event_id)
+    path = _evidence_path(event) if event else None
+    if path is None:
+        raise HTTPException(status_code=404, detail="Sự kiện này không có ảnh bằng chứng.")
+    return FileResponse(path, media_type="image/jpeg")
 
 
 @router.get("/api/events")
@@ -262,7 +271,7 @@ def export_excel_report():
 
     event_sheet = workbook.create_sheet("Su kien")
     event_sheet.append([
-        "Mã", "Nguồn", "Camera / video", "Loại sự kiện", "Phương tiện", "Biển số",
+        "Mã", "Nguồn", "Camera / video", "Loại sự kiện", "Phương tiện",
         "Thời điểm phát hiện", "Vị trí trong video (giây)", "Track ID",
         "Trạng thái rà soát", "Ghi chú", "Tác vụ",
     ])
@@ -271,7 +280,7 @@ def export_excel_report():
         event_sheet.append([
             event["event_id"], event["source_type"], event["source_name"],
             STALE_DIRECTION_LABEL if event["analysis_stale"] else event["event_type"],
-            event["vehicle"], event["plate"] or "", event["detected_at"],
+            event["vehicle"], event["detected_at"],
             event["video_offset_seconds"], event["track_id"],
             status_labels.get(event["review_status"], event["review_status"]),
             event["reviewer_note"] or "", event["job_id"] or "",

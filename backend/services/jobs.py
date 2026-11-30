@@ -6,6 +6,7 @@ server, có thể hủy, và Gradio dùng chung hàng đợi thay vì tranh khó
 import logging
 import os
 import queue
+import shutil
 from concurrent.futures import Future
 from datetime import datetime
 from pathlib import Path
@@ -15,7 +16,8 @@ from typing import Callable
 from ..analysis import analyze_video, load_yolo_model
 from ..config import get_storage, settings
 from ..schemas import AnalysisRequest, TrainingRequest
-from .live import resolve_camera_rules
+from .live import resolve_camera_rules, resolve_direction_settings
+from .media import evidence_reference
 
 logger = logging.getLogger("trafficmind")
 
@@ -91,6 +93,10 @@ def analysis_output_path(job_id: str) -> Path:
     return settings.uploads_dir / f"{job_id}-annotated.mp4"
 
 
+def analysis_evidence_dir(job_id: str) -> Path:
+    return settings.uploads_dir / "evidence" / job_id
+
+
 def queue_analysis_job(video_id: str, source_path: Path, request: AnalysisRequest, job_id: str) -> None:
     output_path = analysis_output_path(job_id)
     ANALYSIS_JOBS[job_id] = {"job_id": job_id, "video_id": video_id, "status": "queued", "progress": 0}
@@ -114,10 +120,25 @@ def run_analysis_job(job_id: str, video_id: str, source_path: Path, request: Ana
             job["progress"] = progress
             storage.save_analysis_job(job_id, video_id, "running", progress=progress)
 
-        direction_zones, light_roi, lane_zones = resolve_camera_rules(
-            request.camera_id, request.direction_zones, request.light_roi
-        )
-        analysis_config = {"camera_id": request.camera_id, "direction_zones": direction_zones}
+        if request.use_saved_config:
+            direction_zones, light_roi, lane_zones = resolve_camera_rules(
+                request.camera_id, request.direction_zones, request.light_roi
+            )
+            if request.lane_zones is not None:
+                lane_zones = request.lane_zones
+        else:
+            # Vùng vẽ riêng cho video này: không trộn với cấu hình đã lưu của camera.
+            direction_zones = request.direction_zones or []
+            light_roi = request.light_roi
+            lane_zones = request.lane_zones or []
+        analysis_config = {
+            "camera_id": request.camera_id,
+            "direction_zones": direction_zones,
+            "direction_settings": resolve_direction_settings(request.camera_id, request.direction_settings),
+            "debug": request.debug,
+            "red_light_both_directions": request.red_light_both_directions,
+            "evidence_dir": analysis_evidence_dir(job_id),
+        }
         if light_roi is not None:
             analysis_config["light_roi"] = light_roi
         if lane_zones is not None:
@@ -131,6 +152,13 @@ def run_analysis_job(job_id: str, video_id: str, source_path: Path, request: Ana
             config=analysis_config,
         )
         result["camera_id"] = request.camera_id
+        for event in result.get("violation_candidates", []):
+            reference = evidence_reference(event.get("evidence_image"))
+            if reference:
+                event["evidence_image"] = reference
+                event["evidence_url"] = f"/api/analysis/{job_id}/evidence/{Path(reference).name}"
+            else:
+                event.pop("evidence_image", None)
         source_name = storage.load_uploaded_video_filename(video_id) or source_path.name
         created_at = datetime.now().isoformat(timespec="seconds")
         storage.save_analysis_run(job_id, video_id, source_name, created_at, result)
@@ -146,6 +174,7 @@ def run_analysis_job(job_id: str, video_id: str, source_path: Path, request: Ana
         )
     except JobCancelled:
         output_path.unlink(missing_ok=True)
+        shutil.rmtree(analysis_evidence_dir(job_id), ignore_errors=True)
         job.update({"status": "cancelled", "error": "Tác vụ đã bị hủy."})
         storage.save_analysis_job(
             job_id, video_id, "cancelled", progress=job.get("progress", 0), error="Tác vụ đã bị hủy.",
@@ -153,6 +182,7 @@ def run_analysis_job(job_id: str, video_id: str, source_path: Path, request: Ana
     except Exception as error:
         logger.exception("Phân tích video %s thất bại", job_id)
         output_path.unlink(missing_ok=True)
+        shutil.rmtree(analysis_evidence_dir(job_id), ignore_errors=True)
         job.update({"status": "failed", "error": str(error)[:500]})
         storage.save_analysis_job(
             job_id, video_id, "failed", progress=job.get("progress", 0), error=str(error)[:500],

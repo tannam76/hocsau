@@ -19,7 +19,6 @@ export const eventColors = {
   'Đi sai làn': '#72a88b',
   'Đi ngược chiều': '#778ac1',
   'Cần phân tích lại hướng': '#d6a542',
-  'Nhận diện biển số': '#5596a8',
 };
 
 export const publicCameraSources = [
@@ -40,3 +39,10 @@ export const LANE_CLASS_OPTIONS = [
   { value: 'bus', label: 'Xe buýt' },
   { value: 'truck', label: 'Xe tải' },
 ];
+
+// Mã camera riêng cho từng nguồn YouTube (ví dụ yt-G_G8A6JU_LI) để cấu hình ROI không dùng chung.
+export function cameraIdForSource(source) {
+  const videoId = source?.url?.split('/embed/')[1]?.split('?')[0] || '';
+  const safe = videoId.replace(/[^A-Za-z0-9._:-]/g, '').slice(0, 100);
+  return safe ? `yt-${safe}` : 'camera-01';
+}

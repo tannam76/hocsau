@@ -98,16 +98,29 @@ export function getElementLayout(element) {
   };
 }
 
-export function getVideoContentRect(video) {
-  if (!video?.videoWidth || !video?.videoHeight) return null;
-  const bounds = video.getBoundingClientRect();
-  const scale = Math.min(bounds.width / video.videoWidth, bounds.height / video.videoHeight);
-  const width = video.videoWidth * scale;
-  const height = video.videoHeight * scale;
+// Vùng ảnh thật bên trong <video> hoặc <img> dùng object-fit: contain (đã trừ viền đen).
+export function getVideoContentRect(media) {
+  const naturalWidth = media?.videoWidth || media?.naturalWidth;
+  const naturalHeight = media?.videoHeight || media?.naturalHeight;
+  if (!naturalWidth || !naturalHeight) return null;
+  const bounds = media.getBoundingClientRect();
+  const scale = Math.min(bounds.width / naturalWidth, bounds.height / naturalHeight);
+  const width = naturalWidth * scale;
+  const height = naturalHeight * scale;
   return {
     left: bounds.left + (bounds.width - width) / 2,
     top: bounds.top + (bounds.height - height) / 2,
     width,
     height,
   };
+}
+
+// Chờ trình duyệt vẽ xong thay đổi vừa set (2 animation frame) rồi thêm một khoảng trễ để
+// hệ điều hành đưa khung hình lên màn hình trước khi backend chụp.
+export function waitForPaint(extraDelayMs = 0) {
+  return new Promise((resolve) => {
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(() => window.setTimeout(resolve, extraDelayMs));
+    });
+  });
 }
