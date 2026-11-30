@@ -1,0 +1,40 @@
+unit: ai-engine
+bindings:
+  - type: di-registration
+    name: "Ultralytics YOLO and ByteTrack"
+    source_loc: "backend/analysis.py:359"
+    target: "YOLO model track calls"
+    must_appear_in_target: true
+    notes: "Vehicle classes are COCO IDs 2,3,5,7; tracker is bytetrack.yaml."
+  - type: convention
+    name: "Optional specialized models"
+    source_loc: "backend/analysis.py:361"
+    target: "helmet/plate model environment variables"
+    must_appear_in_target: true
+    notes: "Do not enable specialized feature until a valid weight file and compatibility checks are present."
+runtime_config:
+  - key: "TRAFFIC_YOLO_MODEL"
+    source_loc: "backend/analysis.py:365"
+    source: env
+    default_value: "yolo26n.pt"
+    must_appear_in_target: true
+  - key: "TRAFFIC_HELMET_MODEL"
+    source_loc: "backend/analysis.py:361"
+    source: env
+    default_value: "none"
+    must_appear_in_target: true
+  - key: "TRAFFIC_PLATE_MODEL"
+    source_loc: "backend/analysis.py:362"
+    source: env
+    default_value: "none"
+    must_appear_in_target: true
+  - key: "TRAFFIC_LIGHT_ROI"
+    source_loc: "backend/analysis.py:389"
+    source: env
+    default_value: "none"
+    must_appear_in_target: true
+  - key: "TRAFFIC_LANE_ZONES"
+    source_loc: "backend/analysis.py:390"
+    source: env
+    default_value: "[]"
+    must_appear_in_target: true

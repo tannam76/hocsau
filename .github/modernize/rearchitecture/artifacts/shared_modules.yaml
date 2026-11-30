@@ -1,0 +1,88 @@
+modules:
+  - name: frontend-application
+    kind: god-class
+    source_loc: "src/App.jsx:155"
+    used_by_units:
+      - frontend-app
+      - backend-api
+    fields:
+      - name: App
+        type: "React.FC"
+      - name: fetchApi
+        type: "window.fetch(url, options)"
+      - name: screenWebSocket
+        type: "WebSocket"
+    god_class: true
+    split_candidate: true
+    migration_strategy: split
+    notes: "App.jsx combines dashboard, configuration, upload, live-camera, screen-capture and WebSocket state."
+  - name: sqlite-storage
+    kind: store
+    source_loc: "backend/main.py:234"
+    used_by_units:
+      - backend-api
+      - ai-engine
+    fields:
+      - name: analysis_runs
+        type: "sqlite table"
+      - name: uploaded_videos
+        type: "sqlite table"
+      - name: camera_configs
+        type: "sqlite table"
+    god_class: false
+    split_candidate: false
+    migration_strategy: extract
+    notes: "Centralize direct sqlite access behind repositories while preserving existing data."
+  - name: backend-runtime-state
+    kind: store
+    source_loc: "backend/main.py:93"
+    used_by_units:
+      - backend-api
+      - ai-engine
+    fields:
+      - name: ANALYSIS_JOBS
+        type: "dict[str, dict]"
+      - name: TRAINING_JOBS
+        type: "dict[str, dict]"
+      - name: SCREEN_CAPTURE_STATE
+        type: "dict"
+    god_class: false
+    split_candidate: true
+    migration_strategy: extract
+    notes: "Process-memory state is not shared across workers/restarts and requires explicit persistence or a job/state service."
+  - name: backend-main-module
+    kind: utility
+    source_loc: "backend/main.py:413"
+    used_by_units:
+      - backend-api
+      - frontend-app
+    fields:
+      - name: app
+        type: "FastAPI"
+      - name: initialize_storage
+        type: "() -> None"
+    god_class: false
+    split_candidate: false
+    migration_strategy: wrap
+    notes: "Keep router/export compatibility while splitting route groups."
+  - name: ai-model-configuration
+    kind: config
+    source_loc: "backend/analysis.py:359"
+    used_by_units:
+      - ai-engine
+      - backend-api
+    fields:
+      - name: TRAFFIC_YOLO_MODEL
+        type: "environment variable"
+      - name: TRAFFIC_HELMET_MODEL
+        type: "environment variable"
+      - name: TRAFFIC_PLATE_MODEL
+        type: "environment variable"
+      - name: TRAFFIC_LIGHT_ROI
+        type: "environment variable"
+      - name: TRAFFIC_LANE_ZONES
+        type: "environment variable"
+    god_class: false
+    split_candidate: false
+    migration_strategy: wrap
+    notes: "Externalized model, ROI and lane configuration must remain environment-compatible."

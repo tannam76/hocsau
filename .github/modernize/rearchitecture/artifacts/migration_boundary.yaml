@@ -1,0 +1,48 @@
+user_intent:
+  raw_request: "Execute in-place modernization for the TrafficMind project and implement prioritized P0/P1/P2 changes across backend, frontend, AI/rules, database, security, tests, scripts and docs."
+  inferred_acceptance:
+    - "preserve real behavior and existing API contracts"
+    - "modernize the existing React/FastAPI/Python/SQLite application in place"
+    - "keep the repository dirty changes intact"
+    - "resource-dependent model/dataset/GPU features remain explicitly incomplete when assets are unavailable"
+  cleanup_required: false
+strategy: phased
+runtime_reachable:
+  - src/main.jsx
+  - src/App.jsx
+  - backend/main.py
+  - backend/analysis.py
+  - backend/tests/test_direction_rules.py
+  - backend/requirements.txt
+  - package.json
+  - index.html
+  - uploads/trafficmind.sqlite3
+must_rewrite:
+  - path: backend/main.py
+    reason: "FastAPI runtime entrypoint and API/router implementation require P0/P1/P2 modernization."
+  - path: backend/analysis.py
+    reason: "YOLO/ByteTrack direction, lane, and event processing implementation is runtime-reachable."
+  - path: src/App.jsx
+    reason: "Primary React application surface owns API integration and live capture workflows."
+  - path: src/main.jsx
+    reason: "Frontend runtime entrypoint."
+  - path: backend/tests/test_direction_rules.py
+    reason: "Existing runtime behavior tests require modernization evidence."
+  - path: backend/requirements.txt
+    reason: "Python dependency and runtime constraints affect build and deployment."
+  - path: package.json
+    reason: "Frontend build/test scripts affect the modernized application."
+copy_as_is:
+  - src/styles.css
+  - index.html
+legacy_allowed_to_remain:
+  - README.md
+  - uploads/trafficmind.sqlite3
+  - yolo26n.pt
+defer_cleanup:
+  - "Do not remove legacy residue or replace the stack unless later acceptance requires it."
+  - "Do not fabricate model weights, datasets, GPU availability, or database records."
+full_rewrite_reason: null
+implementation_rule: >
+  Implementation scope is must_rewrite plus copy_as_is only where needed.
+  Source anchors prove behavior and are not rewrite targets.

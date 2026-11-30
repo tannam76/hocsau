@@ -1,0 +1,7 @@
+unit: backend-api
+commit: false
+candidate_splits:
+  - id: "backend/main.py:413"
+    drivers: [concern_split, protocol_split]
+    rationale: "Route groups mix dashboard/report, camera, media, screen capture, training and persistence concerns; design may split routers behind the existing frozen API."
+    source_slice: {file: backend/main.py, lines: [413, 1486]}

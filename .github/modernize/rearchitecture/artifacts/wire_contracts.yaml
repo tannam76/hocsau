@@ -1,0 +1,195 @@
+contracts:
+  - name: health-capabilities
+    unit: backend-api
+    type: rest
+    stability: frozen
+    source_loc: "backend/main.py:413"
+    contract:
+      method: "GET"
+      path: "/api/health"
+      request: "no body"
+      response: "{status, mode, ai_enabled, model, features}"
+      error: "500 on unhandled backend initialization failure"
+      auth: "none"
+    target_contract:
+      method: "GET /api/health"
+      notes: "Preserve existing capability keys and boolean semantics; add auth later only through a separate interface."
+    semantic_divergence: []
+  - name: persisted-camera-config
+    unit: backend-api
+    type: rest
+    stability: frozen
+    source_loc: "backend/main.py:456"
+    contract:
+      method: "GET/PUT"
+      path: "/api/camera/config"
+      request: "{camera_id, direction_zones[], light_roi|null}"
+      response: "{camera_id, direction_zones[], light_roi|null, updated_at}"
+      error: "422 for Pydantic validation failure"
+      auth: "none"
+    target_contract:
+      method: "GET /api/camera/config?camera_id=...; PUT /api/camera/config"
+      notes: "Preserve normalized polygon/vector and nullable light_roi shapes."
+    semantic_divergence:
+      - field: "direction_zones[].polygon"
+        issue: "Coordinates are normalized 0..1 relative to capture/frame, not pixels."
+        source_loc: "backend/analysis.py:67"
+  - name: video-analysis-job
+    unit: backend-api
+    type: rest
+    stability: frozen
+    source_loc: "backend/main.py:1345"
+    contract:
+      method: "POST/GET"
+      path: "/api/videos/{video_id}/analyze; /api/analysis/{job_id}"
+      request: "{camera_id, allowed_direction, line_position, light_roi, direction_zones}"
+      response: "202 {job_id,status,model,tracker}; status {status,progress,result}"
+      error: "404 unknown video/job; 503 AI unavailable"
+      auth: "none"
+    target_contract:
+      method: "POST /api/videos/{video_id}/analyze; GET /api/analysis/{job_id}"
+      notes: "Preserve 202 queued semantics and in-memory job status until persisted job state is deliberately added."
+    semantic_divergence:
+      - field: "analysis result"
+        issue: "Job state is process-memory-only and not recoverable after backend restart."
+        source_loc: "backend/main.py:93"
+  - name: excel-report
+    unit: backend-api
+    type: rest
+    stability: frozen
+    source_loc: "backend/main.py:1381"
+    contract:
+      method: "GET"
+      path: "/api/reports.xlsx"
+      request: "no body"
+      response: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+      error: "503 when openpyxl unavailable"
+      auth: "none"
+    target_contract:
+      method: "GET /api/reports.xlsx"
+      notes: "Preserve XLSX streaming and workbook sheets."
+    semantic_divergence: []
+  - name: screen-capture-websocket
+    unit: backend-api
+    type: rest
+    stability: must_preserve
+    source_loc: "backend/main.py:939"
+    contract:
+      method: "WS"
+      path: "/api/screen/ws"
+      request: "JPEG frame bytes plus JSON session/control messages"
+      response: "ready/error/result JSON and frame bytes"
+      error: "403 for non-loopback/non-local origin"
+      auth: "loopback and local-origin checks"
+    target_contract:
+      method: "WS /api/screen/ws"
+      notes: "Preserve local-origin/loopback enforcement and ready/error/result message semantics."
+    semantic_divergence:
+      - field: "screen frame"
+        issue: "Browser and backend coordinate systems use normalized vs physical pixels across capture region."
+        source_loc: "backend/main.py:839"
+  - name: sqlite-persistence
+    unit: backend-api
+    type: sql
+    stability: frozen
+    source_loc: "backend/main.py:234"
+    contract:
+      method: "sqlite3"
+      path: "uploads/trafficmind.sqlite3"
+      request: "three existing tables"
+      response: "analysis_runs, uploaded_videos, camera_configs rows"
+      error: "sqlite operational/error propagation"
+      auth: "filesystem"
+    target_contract:
+      method: "SQLite additive migration or ORM-compatible repository"
+      notes: "Preserve existing table names, primary keys, and JSON text columns unless a migration explicitly maps compatibility."
+    semantic_divergence: []
+  - name: dashboard-and-violations
+    unit: backend-api
+    type: rest
+    stability: frozen
+    source_loc: "backend/main.py:1291"
+    contract:
+      method: "GET"
+      path: "/api/dashboard; /api/violations"
+      request: "no body"
+      response: "Dashboard summary fields and violation item arrays derived from persisted analysis_runs"
+      error: "500 on unhandled SQLite or JSON parsing failure"
+      auth: "none"
+    target_contract:
+      method: "GET /api/dashboard; GET /api/violations"
+      notes: "Preserve real empty-state totals and persisted-only event rows; never synthesize demo records."
+    semantic_divergence: []
+  - name: live-camera-and-frame
+    unit: backend-api
+    type: rest
+    stability: must_preserve
+    source_loc: "backend/main.py:609"
+    contract:
+      method: "POST/POST/GET"
+      path: "/api/camera/connect; /api/camera/disconnect; /api/camera/frame"
+      request: "Camera URL/config for connect; no body for disconnect/frame"
+      response: "Connected state or JPEG-derived detection/metrics JSON"
+      error: "422 invalid URL, 502 open/read failure, 409 no active camera, 503 AI unavailable"
+      auth: "none"
+    target_contract:
+      method: "POST /api/camera/connect; POST /api/camera/disconnect; GET /api/camera/frame"
+      notes: "Preserve source URL validation and explicit unavailable/error states."
+    semantic_divergence:
+      - field: "live camera state"
+        issue: "Capture, model cache and active camera ID are process globals, not a durable session contract."
+        source_loc: "backend/main.py:125"
+  - name: browser-camera-frame
+    unit: backend-api
+    type: rest
+    stability: must_preserve
+    source_loc: "backend/main.py:1359"
+    contract:
+      method: "POST"
+      path: "/api/camera/analyze"
+      request: "multipart JPEG frame plus camera_id form field"
+      response: "annotated dimensions, detections, events and violation counts"
+      error: "400 empty/invalid frame, 413 frame limits, 503 AI unavailable"
+      auth: "none"
+    target_contract:
+      method: "POST /api/camera/analyze"
+      notes: "Preserve multipart shape and frame-size safeguards."
+    semantic_divergence: []
+  - name: screen-capture-rest
+    unit: backend-api
+    type: rest
+    stability: must_preserve
+    source_loc: "backend/main.py:791"
+    contract:
+      method: "GET/GET/POST/POST/GET/GET/POST"
+      path: "/api/screen/monitors; /snapshot; /start; /region; /status; /frame; /stop"
+      request: "Pydantic monitor/session/region JSON and query parameters"
+      response: "monitor, region/session, status, frame and stop state"
+      error: "HTTP 4xx/503 for local-origin, coordinate, session and AI/resource failures"
+      auth: "loopback/local-origin checks only"
+    target_contract:
+      method: "Preserve the existing /api/screen/* route family"
+      notes: "Preserve one active session semantics and the local desktop-only resource boundary."
+    semantic_divergence:
+      - field: "capture coordinates"
+        issue: "Browser normalized coordinates and Windows physical/DPI coordinates require explicit conversion."
+        source_loc: "backend/main.py:698"
+  - name: model-training
+    unit: backend-api
+    type: rest
+    stability: must_preserve
+    source_loc: "backend/main.py:1518"
+    contract:
+      method: "POST/GET/GET"
+      path: "/api/training; /api/training/{job_id}; /api/training/{job_id}/weights"
+      request: "dataset YAML name, epochs 1-500, image size 64-1280"
+      response: "202 queued job, status JSON, or best weights file"
+      error: "400 dataset outside configured root, 404 missing job/YAML/weights, 503 AI unavailable"
+      auth: "none"
+    target_contract:
+      method: "POST /api/training; GET /api/training/{job_id}; GET /api/training/{job_id}/weights"
+      notes: "Preserve configured dataset-root validation and never return synthetic weights."
+    semantic_divergence:
+      - field: "training state"
+        issue: "Job status and weights paths are process-memory-only and survive neither restart nor worker failover."
+        source_loc: "backend/main.py:128"

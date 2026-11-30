@@ -20,7 +20,40 @@ pip install -r backend\requirements.txt
 python -m uvicorn backend.main:app --reload
 ```
 
-Giao diện mặc định ở `http://localhost:5173`, tài liệu API ở `http://localhost:8000/docs`. Gradio ở `http://localhost:8000/gradio` sau khi cài dependencies.
+Giao diện mặc định ở `http://localhost:5173`, tài liệu API ở `http://localhost:8000/docs`. Gradio ở `http://localhost:8000/gradio` sau khi cài dependencies. Khi đã đặt `TRAFFIC_API_TOKEN`, Gradio yêu cầu đăng nhập (tên `admin`, mật khẩu là token); kết quả Gradio được lưu vào lịch sử như video tải lên.
+
+Frontend gọi API cùng origin (Vite proxy sang `http://127.0.0.1:8000` khi dev). Các origin giao diện được phép gọi API và dùng Screen Capture cấu hình bằng `TRAFFIC_UI_ORIGINS` (danh sách origin HTTP(S), phân tách bằng dấu phẩy).
+
+## Đăng nhập và triển khai an toàn
+
+Chạy cục bộ để phát triển có thể không cấu hình gì: khi chưa có mật khẩu lẫn token, API mở hoàn toàn. Khi dùng thật hoặc mở backend ra mạng, hãy bật đăng nhập:
+
+```powershell
+# 1. Tạo hash mật khẩu quản trị (nhập mật khẩu 2 lần, tối thiểu 8 ký tự)
+.\.venv\Scripts\python.exe -m backend.auth hash
+
+# 2. Đặt biến môi trường cho backend
+$env:TRAFFIC_ADMIN_PASSWORD_HASH = "pbkdf2_sha256$310000$...$..."   # giá trị vừa in ra
+$env:TRAFFIC_SESSION_SECRET = "<chuỗi ngẫu nhiên dài>"
+$env:TRAFFIC_REQUIRE_AUTH = "1"
+```
+
+- Giao diện hiện màn hình **Đăng nhập**; backend cấp cookie phiên `HttpOnly`, `SameSite=Strict`, ký HMAC, hết hạn sau `TRAFFIC_SESSION_HOURS` giờ (mặc định 12). Sai mật khẩu 5 lần trong 1 phút thì bị chặn tạm thời. Có nút **Đăng xuất** ở thanh trên.
+- Không còn cần đưa token vào file JavaScript (`VITE_API_TOKEN`): biến đó nằm trong bản build, ai mở trang cũng đọc được. Giữ `VITE_API_TOKEN` trống khi đã dùng mật khẩu.
+- `TRAFFIC_API_TOKEN` (tùy chọn) vẫn dùng được cho script / tự động hóa qua header `X-API-Token` hoặc `Authorization: Bearer`.
+- Giao diện gọi API **cùng origin**: khi `npm run dev`, Vite chuyển tiếp `/api` và `/gradio` sang `VITE_BACKEND_URL` (mặc định `http://127.0.0.1:8000`, xem `vite.config.js`); khi triển khai, backend phục vụ luôn thư mục `dist`. Chỉ đặt `VITE_API_BASE_URL` nếu backend ở địa chỉ khác (khi đó cookie phiên có thể không được gửi do khác site).
+- `TRAFFIC_COOKIE_SECURE=1` khi truy cập qua HTTPS. Đăng nhập hiện chỉ có một tài khoản quản trị; nếu cần nhiều người dùng với quyền khác nhau, hãy đặt sau reverse proxy có hệ thống tài khoản riêng.
+- `TRAFFIC_REQUIRE_AUTH=1` (tên cũ `TRAFFIC_REQUIRE_API_TOKEN`) làm backend không khởi động nếu chưa cấu hình mật khẩu hoặc token, thay vì chạy ở chế độ mở.
+
+### Docker
+
+```powershell
+# Đặt TRAFFIC_ADMIN_PASSWORD_HASH và TRAFFIC_SESSION_SECRET trong file .env cạnh docker-compose.yml
+# (trong .env, mỗi ký tự $ của hash phải viết thành $$)
+docker compose up --build
+```
+
+Image dùng PyTorch bản CPU (nhẹ hơn nhiều so với bản CUDA), chạy bằng user thường, có healthcheck `/api/health`, chỉ lưu dữ liệu trong volume `./uploads`. Thêm `INSTALL_TESSERACT=1` khi build nếu cần OCR biển số. Screen Capture (MSS) không hoạt động trong container vì không có màn hình desktop.
 
 ## Phân tích video và báo cáo
 
@@ -30,11 +63,16 @@ Trong khối cấu hình camera, dùng **Mã camera** ổn định rồi bấm *
 
 Các endpoint chính:
 
-- `GET /api/health`, `GET /api/dashboard`, `GET /api/violations`
+- `GET /api/health`, `GET /api/dashboard`, `GET /api/violations` (500 sự kiện mới nhất)
+- `GET /api/events?page=&size=&type=&camera_id=&status=&source=&from=&to=&q=`, `PATCH /api/events/{event_id}` (xác nhận / bác bỏ), `GET /api/events/version`
+- `GET /api/videos`, `DELETE /api/videos/{id}`
+- `POST /api/maintenance/cleanup`
 - `GET /api/camera/config?camera_id=camera-01`, `PUT /api/camera/config`
-- `POST /api/videos`, `POST /api/videos/{id}/analyze`
+- `POST /api/videos`, `POST /api/videos/{id}/analyze`, `POST /api/analysis/{job_id}/cancel`
 - `GET /api/analysis/{job_id}`, `GET /api/analysis/{job_id}/video`
 - `GET /api/reports.xlsx`
+- `GET /api/live-events/{event_key}/video` (video ghi lại của sự kiện live; sẵn sàng sau khi phiên ghi kết thúc)
+- `POST /api/camera/webcam/stop` (đóng file ghi webcam)
 - `POST /api/training`, `GET /api/training/{job_id}`, `GET /api/training/{job_id}/weights`
 - `POST /api/camera/connect`, `GET /api/camera/frame`, `POST /api/camera/disconnect`
 - `GET /api/screen/monitors`, `GET /api/screen/snapshot`, `POST /api/screen/start`, `POST /api/screen/region`, `GET /api/screen/status`, `GET /api/screen/frame`, `POST /api/screen/stop`
@@ -52,6 +90,7 @@ MSS vẫn là phương án dự phòng khi trình duyệt không hỗ trợ Regi
 
 Các khả năng cần model/vùng riêng mặc định không tạo kết quả. Cấu hình biến môi trường trước khi chạy backend:
 
+- `TRAFFIC_YOLO_MODEL`: model weights YOLO chính; mặc định `yolo26n.pt`. Đường dẫn tương đối được phân giải từ thư mục dự án. API báo AI chưa sẵn sàng và trả 503 thay vì để job chạy với weights không tồn tại.
 - `TRAFFIC_HELMET_MODEL`: weights YOLO đã huấn luyện class không đội mũ (tên class nên chứa `no helmet`, `without helmet` hoặc `nohelmet`).
 - `TRAFFIC_PLATE_MODEL`: weights YOLO phát hiện vùng biển số; cần cài Tesseract OCR trên máy. Có thể đặt `TESSERACT_CMD` nếu chương trình không nằm trong PATH.
 - `TRAFFIC_LIGHT_ROI`: vùng đèn tín hiệu chuẩn hóa `[x1,y1,x2,y2]`, ví dụ `[0.42,0.08,0.49,0.18]`. Trong vùng này, bộ xử lý kiểm tra pixel đỏ và ghi nhận xe cắt vạch khi tín hiệu đỏ.
@@ -69,10 +108,10 @@ Các khả năng cần model/vùng riêng mặc định không tạo kết quả
 
 `allowed_classes` nhận `car`, `motorcycle`, `bus`, `truck`. Hướng lưu thông không còn suy ra từ một trục chung hoặc từ trường `direction` cũ; hãy cấu hình polygon và vector qua giao diện/API camera. Khi dùng Screen Capture, các tọa độ ROI/polygon chuẩn hóa tính tương đối trên vùng màn hình đã chọn, không phải toàn bộ desktop. Phát hiện đèn đỏ dùng ROI và ngưỡng màu ảnh, không thay thế mô hình nhận dạng tín hiệu đã được kiểm định.
 
-Kiểm thử logic hướng và API cấu hình bằng:
+Chạy toàn bộ test backend (logic hướng, pipeline, API, hàng đợi job, camera IP, xác thực):
 
 ```powershell
-.\.venv\Scripts\python.exe -m unittest backend.tests.test_direction_rules -v
+.\.venv\Scripts\python.exe -m unittest discover -s backend/tests -t . -v
 ```
 
 ## Huấn luyện
@@ -81,9 +120,67 @@ Kiểm thử logic hướng và API cấu hình bằng:
 
 ## Giới hạn và rà soát
 
+- Đăng nhập chỉ có một tài khoản quản trị. Không mở backend ra mạng không tin cậy khi chưa bật đăng nhập và HTTPS; CORS không thay thế xác thực.
 - Helmet/biển số cần weights tương thích được cung cấp; OCR cần thêm Tesseract. Training cần dataset có nhãn hợp lệ, không tự sinh dữ liệu huấn luyện.
 - Phát hiện đèn đỏ và sai làn phụ thuộc ROI/polygon được cấu hình đúng cho camera. Model COCO mặc định không nhận diện được mũ hoặc ký tự biển số.
 - Kết quả đều là ứng viên hỗ trợ rà soát, có thể sai do che khuất, độ phân giải, góc nhìn, rung camera hoặc cấu hình vùng. Không dùng kết quả chưa xác minh làm căn cứ xử phạt.
 - Player YouTube nhúng không tự gửi khung hình vào backend. Nếu cần phân tích nội dung trên màn hình, chỉ dùng Screen Capture với vùng livestream được phép phân tích; không trích xuất URL nội bộ. Webcam/RTSP do người vận hành kết nối và MP4 vẫn được xử lý như các chế độ riêng.
 - Ultralytics phát hành theo AGPL-3.0 với tùy chọn giấy phép Enterprise; kiểm tra điều kiện giấy phép trước khi phân phối hoặc dùng thương mại.
-"# hocsau" 
+
+## Video ghi từ nguồn live
+
+Webcam, camera IP và Screen Capture ghi video đã chú thích trong `uploads/<session>-live.mp4`. Trong lúc ghi, file tạm là `*-live-raw.mp4`; khi phiên kết thúc (tắt webcam, ngắt camera, dừng Screen Capture hoặc tắt backend) file được chuyển sang H.264 theo FPS thực đo được để phát được trên trình duyệt. Thời gian của sự kiện live trong lịch sử là vị trí trong video ghi đó; cột thời điểm phát hiện là giờ thực.
+
+Vượt đèn đỏ chỉ được ghi nhận khi xe qua vạch theo đúng **trục vạch đếm** đã chọn (ví dụ chọn `down` thì xe đi lên qua vạch không bị tính).
+
+## Cấu trúc backend
+
+```
+backend/
+  main.py          # lắp ráp app (uvicorn backend.main:app), không có tác dụng phụ khi import
+  config.py        # đường dẫn, giới hạn, origin giao diện, chính sách token
+  security.py      # token API cho mọi route /api (trừ /api/health), giới hạn Screen Capture
+  schemas.py       # mô hình request
+  recorder.py      # ghi video live sang H.264
+  storage.py       # SQLite + migration
+  analysis.py      # analyze_video (vòng lặp đọc file) + tên cũ để tương thích
+  gradio_app.py    # /gradio
+  routes/          # system, cameras, videos, training, screen
+  services/        # jobs (hàng đợi có hủy), live (analyzer theo camera, webcam, camera IP chạy nền), media
+  vision/          # models (nạp YOLO), rules (luật giao thông), pipeline (TrafficPipeline dùng chung)
+```
+
+- **Một pipeline cho mọi nguồn:** video tải lên, webcam, camera IP và Screen Capture đều dùng `TrafficPipeline`, nên kết quả đếm và sự kiện nhất quán giữa các nguồn.
+- **Hàng đợi job:** phân tích video, huấn luyện và Gradio chạy tuần tự trên một worker; job phân tích hủy được bằng `POST /api/analysis/{job_id}/cancel`.
+- **Camera IP:** một luồng nền đọc và phân tích theo tốc độ camera; `GET /api/camera/frame` chỉ trả khung mới nhất.
+- **Xác thực:** khi đặt `TRAFFIC_API_TOKEN`, mọi route `/api` (kể cả GET và file video) cần token qua header `X-API-Token`, `Authorization: Bearer` hoặc `?access_token=` (dùng cho thẻ `<video>`). WebSocket Screen Capture nhận token trong thông điệp `start`.
+- `TRAFFIC_UPLOADS_DIR` (tùy chọn) đổi thư mục lưu video và SQLite, mặc định `uploads/`.
+
+## Rà soát sự kiện và quản lý dữ liệu
+
+Mọi sự kiện (video tải lên, Gradio, webcam, camera IP, Screen Capture) nằm trong một bảng `events` của SQLite. Khi nâng cấp, dữ liệu cũ trong `analysis_runs` và `live_events` được tự động chép sang (migration số 7); các bảng cũ vẫn được giữ nguyên.
+
+- **Rà soát:** mỗi sự kiện có trạng thái `pending` (chờ rà soát), `confirmed` (đã xác nhận) hoặc `rejected` (AI nhận sai), kèm ghi chú và thời điểm rà soát. Trên giao diện, bảng **Lịch sử sự kiện** có nút ✓ / ✕ và bộ lọc theo trạng thái; bấm lại nút đang chọn để đưa về chờ rà soát. File Excel có cột trạng thái và ghi chú.
+- **Vùng làn theo camera:** `PUT /api/camera/config` nhận thêm `lane_zones` (cùng định dạng `TRAFFIC_LANE_ZONES`). Bỏ trống trường này thì giữ nguyên vùng làn đã lưu; gửi `[]` để xóa. Camera chưa có vùng làn sẽ dùng `TRAFFIC_LANE_ZONES`.
+- **Video trùng:** tải lên một file có nội dung giống hệt file đã có thì backend dùng lại video cũ (`"duplicate": true`) thay vì lưu thêm bản nữa.
+- **Xóa video:** `DELETE /api/videos/{id}` xóa video gốc, video kết quả, các lần phân tích và sự kiện của video đó. Bị từ chối nếu video đang được phân tích.
+- **Dọn file:** `POST /api/maintenance/cleanup` với `{"older_than_days": 30}` **chỉ liệt kê** file sẽ xóa (file tạm còn sót, video ghi live và video kết quả cũ hơn số ngày). Gửi thêm `"dry_run": false` để xóa thật; video gốc chỉ bị xóa khi có `"include_originals": true`. Sự kiện trong DB được giữ lại.
+- `TRAFFIC_RETENTION_DAYS` (tùy chọn, mặc định tắt): khi đặt số ngày > 0, mỗi lần khởi động backend sẽ tự dọn video ghi live và video kết quả cũ hơn số ngày đó (không xóa video gốc).
+
+## Cấu trúc frontend
+
+```
+src/
+  App.jsx                      # bố cục trang, phân tích video, camera / Screen Capture, vẽ ROI và vùng làn
+  api.js                       # gọi API, token (header, ?access_token= cho video)
+  constants.js                 # menu, màu sự kiện, camera công khai, loại xe cho vùng làn
+  hooks/useLiveHistory.js      # dashboard + sự kiện mới nhất, chỉ tải lại khi dữ liệu đổi
+  features/events/             # EventHistoryPanel (lọc, phân trang server, rà soát), EventVideoModal
+  features/videos/             # VideoLibraryPanel (mở lại, xóa video)
+  components/MetricCard.jsx
+  utils/dom.js                 # tiện ích DOM / WebSocket cho Screen Capture
+```
+
+- **Cập nhật dữ liệu:** giao diện hỏi `GET /api/events/version` mỗi 2,5 giây (truy vấn rất nhẹ) và chỉ tải lại dashboard / lịch sử khi giá trị đổi; tạm dừng khi tab bị ẩn.
+- **Thư viện video:** mở lại video đã tải lên để phân tích với cấu hình khác, hoặc xóa video kèm kết quả (có hộp thoại xác nhận).
+- **Vùng làn:** trong khối cấu hình camera, nhập tên làn, chọn loại xe được phép, bấm **Vẽ vùng làn**, bấm các đỉnh trên video rồi **Hoàn tất vùng làn**; **Lưu cấu hình** để áp dụng.

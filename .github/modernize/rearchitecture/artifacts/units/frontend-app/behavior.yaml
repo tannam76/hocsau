@@ -1,0 +1,45 @@
+unit: frontend-app
+side_effects:
+  - source_loc: "src/App.jsx:253"
+    effect: "Fetches health, dashboard and violation state from the backend."
+    must_preserve: true
+  - source_loc: "src/App.jsx:1529"
+    effect: "Uploads a selected video and stores the returned video identity in component state."
+    must_preserve: true
+  - source_loc: "src/App.jsx:1547"
+    effect: "Starts asynchronous analysis and polls job status."
+    must_preserve: true
+  - source_loc: "src/App.jsx:1008"
+    effect: "Opens a WebSocket for browser-cropped screen frames."
+    must_preserve: true
+branches:
+  - source_loc: "src/App.jsx:253"
+    condition: "Backend health or dashboard request fails"
+    behavior: "API loading/error state is shown; no fake metrics are inserted."
+    must_preserve: true
+  - source_loc: "src/App.jsx:1478"
+    condition: "Camera configuration is loaded or saved"
+    behavior: "Direction zones and light ROI are synchronized with the active camera ID."
+    must_preserve: true
+  - source_loc: "src/App.jsx:542"
+    condition: "Screen capture region becomes invisible or moves"
+    behavior: "Region update is posted and capture pauses/updates according to viewport state."
+    must_preserve: true
+error_paths:
+  - source_loc: "src/App.jsx:253"
+    trigger: "Backend unavailable"
+    outcome: "The UI sets loading/API error state."
+    contract: "No HTTP error shape is centralized; response/JSON handling is component-local."
+    must_preserve: true
+  - source_loc: "src/App.jsx:1529"
+    trigger: "Upload/analysis endpoint rejects the request"
+    outcome: "Upload or analysis state shows an error/idle state."
+    contract: "HTTP status and backend detail are surfaced by component-local handling."
+    must_preserve: true
+concurrency:
+  model: event-loop
+  tx_boundary:
+    source_loc: "src/App.jsx:614"
+    scope: "Browser polling and WebSocket callbacks mutate independent React state."
+    isolation: "not applicable"
+    must_preserve: true

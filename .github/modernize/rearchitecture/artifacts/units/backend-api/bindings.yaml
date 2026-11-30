@@ -1,0 +1,46 @@
+unit: backend-api
+bindings:
+  - type: route-declaration
+    name: "FastAPI app routes"
+    source_loc: "backend/main.py:498"
+    target: "25 HTTP route declarations plus one WebSocket route"
+    must_appear_in_target: true
+    notes: "Preserve route paths, methods and Pydantic validation unless an explicit contract migration is approved."
+  - type: filter
+    name: "CORS middleware"
+    source_loc: "backend/main.py:97"
+    target: "TRAFFIC_UI_ORIGINS or localhost origins"
+    must_appear_in_target: true
+    notes: "Allow GET, POST and PUT; do not add wildcard origin for local security capture APIs."
+  - type: di-registration
+    name: "FastAPI BackgroundTasks"
+    source_loc: "backend/main.py:1345"
+    target: "analysis/training jobs"
+    must_appear_in_target: true
+    notes: "In-memory job status is not durable across processes."
+runtime_config:
+  - key: "TRAFFIC_YOLO_MODEL"
+    source_loc: "backend/main.py:429"
+    source: env
+    default_value: "yolo26n.pt"
+    must_appear_in_target: true
+  - key: "TRAFFIC_HELMET_MODEL"
+    source_loc: "backend/analysis.py:361"
+    source: env
+    default_value: "none"
+    must_appear_in_target: true
+  - key: "TRAFFIC_PLATE_MODEL"
+    source_loc: "backend/analysis.py:362"
+    source: env
+    default_value: "none"
+    must_appear_in_target: true
+  - key: "TRAFFIC_DATASETS_DIR"
+    source_loc: "backend/main.py:89"
+    source: env
+    default_value: "datasets/"
+    must_appear_in_target: true
+  - key: "TRAFFIC_TRAINING_DIR"
+    source_loc: "backend/main.py:90"
+    source: env
+    default_value: "runs/train"
+    must_appear_in_target: true

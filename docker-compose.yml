@@ -1,0 +1,22 @@
+services:
+  trafficmind:
+    build:
+      context: .
+      args:
+        INSTALL_TESSERACT: ${INSTALL_TESSERACT:-0}
+    ports:
+      # Chỉ mở trên máy này; đặt reverse proxy có HTTPS phía trước nếu cần truy cập từ xa.
+      - "127.0.0.1:8000:8000"
+    environment:
+      TRAFFIC_REQUIRE_AUTH: ${TRAFFIC_REQUIRE_AUTH:-1}
+      TRAFFIC_ADMIN_USERNAME: ${TRAFFIC_ADMIN_USERNAME:-admin}
+      TRAFFIC_ADMIN_PASSWORD_HASH: ${TRAFFIC_ADMIN_PASSWORD_HASH:-}
+      TRAFFIC_SESSION_SECRET: ${TRAFFIC_SESSION_SECRET:-}
+      TRAFFIC_COOKIE_SECURE: ${TRAFFIC_COOKIE_SECURE:-0}
+      TRAFFIC_API_TOKEN: ${TRAFFIC_API_TOKEN:-}
+      TRAFFIC_UI_ORIGINS: ${TRAFFIC_UI_ORIGINS:-http://127.0.0.1:8000,http://localhost:8000}
+      TRAFFIC_YOLO_MODEL: ${TRAFFIC_YOLO_MODEL:-yolo26n.pt}
+      TRAFFIC_RETENTION_DAYS: ${TRAFFIC_RETENTION_DAYS:-}
+    volumes:
+      - ./uploads:/app/uploads
+    restart: unless-stopped

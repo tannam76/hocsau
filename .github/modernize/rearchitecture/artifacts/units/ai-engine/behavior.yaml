@@ -1,0 +1,42 @@
+unit: ai-engine
+side_effects:
+  - source_loc: "backend/analysis.py:359"
+    effect: "Loads YOLO models and creates an optional helmet/plate model plus OCR configuration."
+    must_preserve: true
+  - source_loc: "backend/analysis.py:449"
+    effect: "Tracks vehicles, draws annotations, and appends review/violation events."
+    must_preserve: true
+  - source_loc: "backend/analysis.py:735"
+    effect: "Processes a video and writes an annotated MP4."
+    must_preserve: true
+branches:
+  - source_loc: "backend/analysis.py:154"
+    condition: "Track enters a configured direction polygon and motion agrees/disagrees with configured vector"
+    behavior: "Return normal, review or confirmed violation according to sustained displacement/straightness evidence."
+    must_preserve: true
+  - source_loc: "backend/analysis.py:359"
+    condition: "Helmet/plate model or OCR is configured"
+    behavior: "Initialize optional specialized model; reject incompatible helmet class names or missing Tesseract."
+    must_preserve: true
+  - source_loc: "backend/analysis.py:735"
+    condition: "Ultralytics or optional model weights unavailable"
+    behavior: "Surface a runtime failure; do not produce fake detections."
+    must_preserve: true
+error_paths:
+  - source_loc: "backend/analysis.py:359"
+    trigger: "Configured helmet model has no compatible no-helmet class"
+    outcome: "Raise runtime error."
+    contract: "No AI object initialized."
+    must_preserve: true
+  - source_loc: "backend/analysis.py:735"
+    trigger: "Video decode/FFmpeg or model inference fails"
+    outcome: "Analysis job fails; partial output must not be reported as complete."
+    contract: "Job error in backend status."
+    must_preserve: true
+concurrency:
+  model: thread-pool
+  tx_boundary:
+    source_loc: "backend/analysis.py:449"
+    scope: "One frame is processed under an analyzer lock in live and camera endpoints."
+    isolation: "not applicable"
+    must_preserve: true

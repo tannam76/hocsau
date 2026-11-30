@@ -1,0 +1,33 @@
+task_id: t2.2
+role: dba
+status: complete
+required_endpoints: []
+implemented_tasks:
+  - Add SQLite repository boundary
+  - Add idempotent migration version 2
+  - Preserve legacy rows and camera config contracts
+  - Fail closed on malformed persisted JSON
+tests:
+  backend_unittest:
+    command: ".\\.venv\\Scripts\\python.exe -m unittest backend.tests.test_direction_rules -v"
+    passed: 15
+    failed: 0
+    skipped: 0
+  backend_compile:
+    command: ".\\.venv\\Scripts\\python.exe -m compileall -q backend"
+    passed: 1
+    failed: 0
+    skipped: 0
+  frontend_node_test:
+    command: "npm test"
+    passed: 2
+    failed: 0
+    skipped: 0
+  frontend_build:
+    command: "npm run build"
+    passed: 1
+    failed: 0
+    skipped: 0
+warnings:
+  - severity: MEDIUM
+    message: "Logical foreign keys remain unimplemented to avoid destructive legacy table rebuild in this additive P0/P1 batch."

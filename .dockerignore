@@ -1,0 +1,17 @@
+# Không đưa dữ liệu, môi trường ảo và bản build cục bộ vào image.
+.git
+.github
+.venv
+node_modules
+dist
+uploads
+videos
+runs
+datasets
+.gradio
+.pytest_cache
+**/__pycache__
+*.pyc
+.env
+.env.*
+!.env.example

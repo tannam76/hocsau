@@ -1,0 +1,22 @@
+task_id: t2.2
+role: dba
+status: implemented
+upstream_artifacts:
+  - .github/modernize/rearchitecture/artifacts/t1-pm.md
+  - .github/modernize/rearchitecture/artifacts/data-model.md
+  - .github/modernize/rearchitecture/artifacts/architecture_index.md
+  - .github/modernize/rearchitecture/artifacts/migration_boundary.yaml
+implemented:
+  - backend/storage.py
+  - backend/main.py
+  - backend/tests/test_direction_rules.py
+compatibility:
+  existing_table_names: preserved
+  existing_column_names: preserved
+  data_reset: false
+  destructive_migration: false
+  migrations:
+    - version: 1
+      status: idempotent
+    - version: 2
+      status: idempotent

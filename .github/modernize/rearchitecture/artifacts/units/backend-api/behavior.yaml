@@ -1,0 +1,45 @@
+unit: backend-api
+side_effects:
+  - source_loc: "backend/main.py:234"
+    effect: "Creates the SQLite database/tables and persists uploaded video, analysis run and camera configuration records."
+    must_preserve: true
+  - source_loc: "backend/main.py:1304"
+    effect: "Writes uploaded video bytes to uploads and metadata to SQLite."
+    must_preserve: true
+  - source_loc: "backend/main.py:333"
+    effect: "Runs analysis in FastAPI BackgroundTasks and persists result_json, annotated video and job status."
+    must_preserve: true
+  - source_loc: "backend/main.py:773"
+    effect: "Starts/stops a desktop or live frame capture thread and updates process-memory session state."
+    must_preserve: true
+branches:
+  - source_loc: "backend/main.py:1304"
+    condition: "Upload MIME/extension or size is invalid"
+    behavior: "Return 415 or 413; remove partial target file."
+    must_preserve: true
+  - source_loc: "backend/main.py:525"
+    condition: "RTSP/HTTP URL is invalid or camera cannot open/read"
+    behavior: "Return 422, 502 or 503 without leaking capture state."
+    must_preserve: true
+  - source_loc: "backend/main.py:1345"
+    condition: "Ultralytics unavailable or video unknown"
+    behavior: "Return 503 or 404 instead of starting an analysis."
+    must_preserve: true
+error_paths:
+  - source_loc: "backend/main.py:413"
+    trigger: "AI or optional dependency unavailable"
+    outcome: "Health response reports unavailable mode and feature booleans."
+    contract: "GET /api/health remains HTTP 200; feature availability is encoded in JSON."
+    must_preserve: true
+  - source_loc: "backend/main.py:382"
+    trigger: "Training or analysis raises"
+    outcome: "Job status becomes failed with a truncated error string."
+    contract: "In-memory job status exposes status=failed and error."
+    must_preserve: false
+concurrency:
+  model: coroutine
+  tx_boundary:
+    source_loc: "backend/main.py:362"
+    scope: "Single sqlite connection wraps each analysis result insert."
+    isolation: "SQLite default connection transaction"
+    must_preserve: true

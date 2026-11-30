@@ -1,0 +1,111 @@
+units:
+  - name: frontend-app
+    trigger: page
+    trigger_detail: "React root at /; navigation sections overview, camera, violations, statistics"
+    source_anchors:
+      - path: src/App.jsx
+        line: 155
+      - path: src/main.jsx
+        line: 1
+    exported_signature:
+      - method: "ReactDOM App.render()"
+        source_loc: "src/main.jsx:5"
+        stability: frozen
+    dynamic_entrypoints: []
+    depends_on:
+      - unit: backend-api
+        via: "HTTP/JSON fetch and WebSocket"
+    shared_refs:
+      - module: frontend-application
+        used_fields:
+          - App
+          - fetchApi
+          - screenWebSocket
+  - name: backend-api
+    trigger: api
+    trigger_detail: "FastAPI application; 25 HTTP routes plus one WebSocket route under /api and conditional /gradio mount"
+    source_anchors:
+      - path: backend/main.py
+        line: 413
+    exported_signature:
+      - method: "GET /api/health -> HealthStatus"
+        source_loc: "backend/main.py:413"
+        stability: frozen
+      - method: "GET /api/dashboard -> DashboardResponse"
+        source_loc: "backend/main.py:1239"
+        stability: frozen
+      - method: "GET /api/violations -> ViolationsResponse"
+        source_loc: "backend/main.py:1199"
+        stability: frozen
+      - method: "GET /api/camera/config?camera_id=string -> CameraConfig"
+        source_loc: "backend/main.py:456"
+        stability: must_preserve
+      - method: "PUT /api/camera/config -> CameraConfig"
+        source_loc: "backend/main.py:461"
+        stability: must_preserve
+      - method: "POST /api/videos -> UploadedVideo"
+        source_loc: "backend/main.py:1304"
+        stability: must_preserve
+      - method: "POST /api/videos/{video_id}/analyze -> 202 AnalysisJob"
+        source_loc: "backend/main.py:1345"
+        stability: must_preserve
+      - method: "GET /api/analysis/{job_id} -> AnalysisJob"
+        source_loc: "backend/main.py:1364"
+        stability: frozen
+      - method: "GET /api/reports.xlsx -> XLSX stream"
+        source_loc: "backend/main.py:1381"
+        stability: frozen
+      - method: "WS /api/screen/ws -> FrameResult"
+        source_loc: "backend/main.py:939"
+        stability: must_preserve
+    dynamic_entrypoints:
+      - target: "gradio.mount_gradio_app"
+        mechanism: convention
+        source_loc: "backend/main.py:1464"
+    depends_on:
+      - unit: ai-engine
+        via: "LiveTrafficAnalyzer and analyze_video"
+    shared_refs:
+      - module: sqlite-storage
+        used_fields:
+          - analysis_runs
+          - uploaded_videos
+          - camera_configs
+      - module: backend-runtime-state
+        used_fields:
+          - ANALYSIS_JOBS
+          - TRAINING_JOBS
+          - SCREEN_CAPTURE_STATE
+      - module: backend-main-module
+        used_fields:
+          - app
+          - initialize_storage
+  - name: ai-engine
+    trigger: job
+    trigger_detail: "Synchronous and background video/live/screen inference triggered by backend APIs"
+    source_anchors:
+      - path: backend/analysis.py
+        line: 359
+    exported_signature:
+      - method: "LiveTrafficAnalyzer.process_frame(source_frame) -> (annotated_frame, metrics)"
+        source_loc: "backend/analysis.py:449"
+        stability: frozen
+      - method: "analyze_video(...) -> analysis_result"
+        source_loc: "backend/analysis.py:735"
+        stability: frozen
+      - method: "DirectionRuleTracker.update(track_id, point, frame_index) -> (state, zone_id)"
+        source_loc: "backend/analysis.py:154"
+        stability: must_preserve
+    dynamic_entrypoints:
+      - target: "ultralytics.YOLO"
+        mechanism: di
+        source_loc: "backend/analysis.py:359"
+    depends_on: []
+    shared_refs:
+      - module: ai-model-configuration
+        used_fields:
+          - TRAFFIC_YOLO_MODEL
+          - TRAFFIC_HELMET_MODEL
+          - TRAFFIC_PLATE_MODEL
+          - TRAFFIC_LIGHT_ROI
+          - TRAFFIC_LANE_ZONES

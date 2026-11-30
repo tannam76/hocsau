@@ -1,0 +1,27 @@
+unit: frontend-app
+bindings:
+  - type: route-declaration
+    name: "Vite root and navigation section targets"
+    source_loc: "src/App.jsx:155"
+    target: "App root and navItems"
+    must_appear_in_target: true
+    notes: "No router library; navigation uses component state and page section targets."
+  - type: convention
+    name: "Fetch API integration"
+    source_loc: "src/App.jsx:253"
+    target: "health/dashboard/violations/camera/video/screen endpoints"
+    must_appear_in_target: true
+    notes: "Replace hard-coded loopback host only through a shared runtime API base."
+  - type: convention
+    name: "WebSocket screen transport"
+    source_loc: "src/App.jsx:1008"
+    target: "/api/screen/ws"
+    must_appear_in_target: true
+    notes: "Preserve ready/error/frame message lifecycle."
+runtime_config:
+  - key: "VITE_API_BASE"
+    source_loc: "src/App.jsx:253"
+    source: env
+    default_value: "http://127.0.0.1:8000"
+    must_appear_in_target: true
+    notes: "Not currently present; required modernization boundary should centralize current hard-coded loopback URL."

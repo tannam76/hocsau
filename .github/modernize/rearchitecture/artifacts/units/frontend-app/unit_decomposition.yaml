@@ -1,0 +1,7 @@
+unit: frontend-app
+commit: false
+candidate_splits:
+  - id: "src/App.jsx:155"
+    drivers: [concern_split, execution_model_split]
+    rationale: "The root component combines dashboard data, upload jobs, live camera capture, screen capture and WebSocket state, so cohesive feature views are a design option."
+    source_slice: {file: src/App.jsx, lines: [155, 1600]}

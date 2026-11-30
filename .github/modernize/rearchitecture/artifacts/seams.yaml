@@ -1,0 +1,28 @@
+seams:
+  - id: "backend/main.py:413"
+    description: "Frontend client migrates alongside the existing HTTP/WebSocket API without changing the deployed backend stack."
+    source: inferred
+    cut_between:
+      migrated_side: frontend-app
+      frozen_side: backend-api
+    protocol_shift: {from: rest-http-websocket, to: rest-http-websocket}
+    frozen_side_rule: "Do not refactor backend route signatures while frontend integration is being modernized; bridge adapters may add only compatibility fields."
+    bridge_points:
+      - at: "src/App.jsx:253"
+        from_form: "hard-coded http://127.0.0.1:8000 REST and ws://127.0.0.1:8000"
+        to_form: "single configurable API base URL, preserving endpoint paths"
+        mapping_rule: "Resolve API and WebSocket URLs from one frontend runtime configuration; HTTP remains /api/... and WS remains /api/screen/ws."
+        edge_cases:
+          - "Backend unavailable: retain loading/error state and do not synthesize traffic data."
+          - "Remote frontend origin: retain CORS allowlist explicitly and do not default to wildcard origins."
+        idempotency_retry: "Read-only requests may retry; upload, analyze and stop/start mutations use explicit state and dedupe."
+        fallback: "If runtime API configuration is absent, default to loopback 127.0.0.1 only."
+        must_preserve: true
+  - id: "backend/main.py:234"
+    description: "SQLite access is cut behind repositories for backend modernization."
+    source: inferred
+    cut_between:
+      migrated_side: backend-api
+      frozen_side: ai-engine
+    protocol_shift: null
+    frozen_side_rule: "Do not change the SQLite schema or JSON column representation during AI engine changes."

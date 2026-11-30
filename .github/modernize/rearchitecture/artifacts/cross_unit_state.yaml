@@ -1,0 +1,57 @@
+flows:
+  - name: camera-config-to-live-analyzer
+    medium: database
+    key: "camera_configs(camera_id)"
+    writer:
+      unit: backend-api
+      source_loc: "backend/main.py:461"
+    reader:
+      unit: ai-engine
+      source_loc: "backend/main.py:305"
+    pairing: matched
+    must_preserve: true
+    must_confirm: null
+    verification_hint: "Save a camera zone through the API, then start live processing and verify the same normalized polygon/vector is drawn and applied."
+    notes: "Camera settings are persisted and loaded through get_live_analyzer."
+  - name: analysis-job-state
+    medium: static
+    key: "ANALYSIS_JOBS"
+    writer:
+      unit: backend-api
+      source_loc: "backend/main.py:93"
+    reader:
+      unit: frontend-app
+      source_loc: "src/App.jsx:614"
+    pairing: unmatched-writer
+    must_preserve: false
+    must_confirm: runtime
+    verification_hint: "Restart backend after queued/running/completed job and verify status behavior is explicitly defined."
+    notes: "Job state is process-memory-only and can disappear across restarts or workers."
+  - name: screen-capture-state
+    medium: static
+    key: "SCREEN_CAPTURE_STATE"
+    writer:
+      unit: backend-api
+      source_loc: "backend/main.py:108"
+    reader:
+      unit: frontend-app
+      source_loc: "src/App.jsx:422"
+    pairing: matched
+    must_preserve: true
+    must_confirm: null
+    verification_hint: "Exercise start, pause, region update, visibility change and stop; verify status/frame synchronization."
+    notes: "State includes session, region revision, latest frame and inferred event metrics."
+  - name: live-analyzer-model-cache
+    medium: static
+    key: "LIVE_MODEL"
+    writer:
+      unit: ai-engine
+      source_loc: "backend/main.py:427"
+    reader:
+      unit: ai-engine
+      source_loc: "backend/analysis.py:359"
+    pairing: matched
+    must_preserve: false
+    must_confirm: runtime
+    verification_hint: "Verify repeated live/frame requests do not reload the model and remain thread-safe."
+    notes: "A live model singleton is guarded by a lock, while separate job and live analyzer instances exist."

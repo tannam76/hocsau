@@ -9,169 +9,31 @@ import {
     LoaderCircle,
     Menu,
     Play,
+    RotateCcw,
     Search, Settings2,
     FolderOpen, PencilLine, Save, ShieldCheck, SlidersHorizontal, TrafficCone, Trash2, Upload, X,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { API_TOKEN, apiFetch, apiMediaUrl, apiWebSocketUrl } from './api.js';
+import MetricCard from './components/MetricCard.jsx';
+import EventHistoryPanel from './features/events/EventHistoryPanel.jsx';
+import EventVideoModal from './features/events/EventVideoModal.jsx';
+import VideoLibraryPanel from './features/videos/VideoLibraryPanel.jsx';
+import useLiveHistory from './hooks/useLiveHistory.js';
+import {
+  CAMERA_ID_PATTERN, LANE_CLASS_OPTIONS, eventColors, navItems, publicCameraSources,
+} from './constants.js';
+import {
+  getElementLayout, getVideoContentRect, isElementFullyVisible, waitForScreenCaptureReady, waitForWebSocketOpen,
+} from './utils/dom.js';
 
-const navItems = [
-  { label: 'Tổng quan', icon: LayoutDashboard, target: 'overview' },
-  { label: 'Camera', icon: Camera, target: 'camera-workspace' },
-  { label: 'Vi phạm', icon: BadgeAlert, target: 'event-history' },
-  { label: 'Thống kê', icon: ChartNoAxesCombined, target: 'traffic-stats' },
-];
-
-const eventColors = {
-  'Vượt đèn đỏ': '#e56450',
-  'Không đội mũ bảo hiểm': '#efa64f',
-  'Đi sai làn': '#72a88b',
-  'Đi ngược chiều': '#778ac1',
-  'Cần phân tích lại hướng': '#d6a542',
-  'Nhận diện biển số': '#5596a8',
-};
-
-const publicCameraSources = [
-  { name: 'Camera PTZ · Phương Trần', url: 'https://www.youtube.com/embed/G_G8A6JU_LI?autoplay=1&mute=1&controls=1&rel=0', type: 'embed', provider: '0511.vn', sourcePage: 'https://camera.0511.vn/camera.html' },
-  { name: 'Cổng trường Nguyễn Huệ', url: 'https://www.youtube.com/embed/sJvEFrG0wq0?autoplay=1&mute=1&controls=1&rel=0', type: 'embed', provider: '0511.vn', sourcePage: 'https://camera.0511.vn/camera.html' },
-  { name: 'Cổng sau Bệnh viện C', url: 'https://www.youtube.com/embed/oif_zZFIfB4?autoplay=1&mute=1&controls=1&rel=0', type: 'embed', provider: '0511.vn', sourcePage: 'https://camera.0511.vn/camera.html' },
-  { name: 'Nút giao phía tây Cầu Rồng', url: 'https://www.youtube.com/embed/beyHoeJZlAI?autoplay=1&mute=1&controls=1&rel=0', type: 'embed', provider: '0511.vn', sourcePage: 'https://camera.0511.vn/camera.html' },
-  { name: 'Công trình Bệnh viện Đà Nẵng', url: 'https://www.youtube.com/embed/x8tUUv-NGXs?autoplay=1&mute=1&controls=1&rel=0', type: 'embed', provider: '0511.vn', sourcePage: 'https://camera.0511.vn/camera.html' },
-  { name: 'Cổng trường Lý Tự Trọng', url: 'https://www.youtube.com/embed/RUrUS1JluRs?autoplay=1&mute=1&controls=1&rel=0', type: 'embed', provider: '0511.vn', sourcePage: 'https://camera.0511.vn/camera.html' },
-  { name: 'Camera PTZ Khách sạn Hải Triều', url: 'https://www.youtube.com/embed/MeimXMs6t1o?autoplay=1&mute=1&controls=1&rel=0', type: 'embed', provider: '0511.vn', sourcePage: 'https://camera.0511.vn/camera.html' },
-  { name: 'Góc nhìn Cầu Trần Thị Lý', url: 'https://www.youtube.com/embed/qv_qe9n1Gx4?autoplay=1&mute=1&controls=1&rel=0', type: 'embed', provider: '0511.vn', sourcePage: 'https://camera.0511.vn/camera.html' },
-];
-
-function MetricCard({ title, value, note, icon: Icon, tone, trend }) {
-  return (
-    <article className="metric-card">
-      <div className="metric-top"><span>{title}</span><span className={`metric-icon ${tone}`}><Icon size={17} /></span></div>
-      <div className="metric-value">{value}</div>
-      <div className="metric-note">{trend === 'live' ? <span className="metric-live-note"><span className="live-dot" />{note}</span> : trend ? <><span className={`trend ${trend === 'down' ? 'trend-down' : ''}`}>{trend === 'down' ? <ArrowDownRight size={14} /> : <ArrowUpRight size={14} />}{note.split(' ')[0]}</span><span>{note.split(' ').slice(1).join(' ')}</span></> : <span>{note}</span>}</div>
-    </article>
-  );
-}
-
-function waitForWebSocketOpen(socket, timeoutMs = 10000) {
-  return new Promise((resolve, reject) => {
-    const timer = window.setTimeout(() => finish(new Error('Hết thời gian kết nối WebSocket.')), timeoutMs);
-    const cleanup = () => {
-      window.clearTimeout(timer);
-      socket.removeEventListener('open', onOpen);
-      socket.removeEventListener('error', onError);
-      socket.removeEventListener('close', onClose);
-    };
-    const finish = (error) => {
-      cleanup();
-      if (error) reject(error);
-      else resolve();
-    };
-    const onOpen = () => finish();
-    const onError = () => finish(new Error('Không thể kết nối WebSocket Screen Capture.'));
-    const onClose = () => finish(new Error('Backend đã đóng WebSocket trước khi bắt đầu.'));
-    socket.addEventListener('open', onOpen, { once: true });
-    socket.addEventListener('error', onError, { once: true });
-    socket.addEventListener('close', onClose, { once: true });
-  });
-}
-
-function waitForScreenCaptureReady(socket, timeoutMs = 30000) {
-  return new Promise((resolve, reject) => {
-    const timer = window.setTimeout(() => finish(new Error('Backend chưa sẵn sàng nhận frame.')), timeoutMs);
-    const cleanup = () => {
-      window.clearTimeout(timer);
-      socket.removeEventListener('message', onMessage);
-      socket.removeEventListener('error', onError);
-      socket.removeEventListener('close', onClose);
-    };
-    const finish = (error, message) => {
-      cleanup();
-      if (error) reject(error);
-      else resolve(message);
-    };
-    const onMessage = (event) => {
-      if (typeof event.data !== 'string') return;
-      let message;
-      try {
-        message = JSON.parse(event.data);
-      } catch {
-        finish(new Error('Backend trả về thông điệp WebSocket không hợp lệ.'));
-        return;
-      }
-      if (message.type === 'ready') finish(null, message);
-      else if (message.type === 'error') finish(new Error(message.error || 'Backend không thể khởi tạo Screen Capture.'));
-    };
-    const onError = () => finish(new Error('WebSocket Screen Capture gặp lỗi kết nối.'));
-    const onClose = () => finish(new Error('Backend đã đóng kết nối trước khi khởi tạo AI xong.'));
-    socket.addEventListener('message', onMessage);
-    socket.addEventListener('error', onError, { once: true });
-    socket.addEventListener('close', onClose, { once: true });
-  });
-}
-
-function isElementFullyVisible(element) {
-  if (!element?.isConnected || document.visibilityState !== 'visible') return false;
-  const rect = element.getBoundingClientRect();
-  const visualContainer = element.closest('.camera-frame') || element;
-  const viewportWidth = document.documentElement.clientWidth;
-  const viewportHeight = document.documentElement.clientHeight;
-  if (
-    rect.width < 64
-    || rect.height < 64
-    || rect.left < 0
-    || rect.top < 0
-    || rect.right > viewportWidth
-    || rect.bottom > viewportHeight
-  ) return false;
-
-  for (const xRatio of [0.2, 0.5, 0.8]) {
-    for (const yRatio of [0.2, 0.5, 0.8]) {
-      const elementAtPoint = document.elementFromPoint(
-        rect.left + rect.width * xRatio,
-        rect.top + rect.height * yRatio,
-      );
-      if (elementAtPoint !== element && !visualContainer.contains(elementAtPoint)) return false;
-    }
-  }
-  return true;
-}
-
-function getElementLayout(element) {
-  if (!element?.isConnected) return null;
-  const rect = element.getBoundingClientRect();
-  return {
-    left: rect.left,
-    top: rect.top,
-    width: rect.width,
-    height: rect.height,
-    screenX: window.screenX,
-    screenY: window.screenY,
-    devicePixelRatio: window.devicePixelRatio || 1,
-  };
-}
-
-function getVideoContentRect(video) {
-  if (!video?.videoWidth || !video?.videoHeight) return null;
-  const bounds = video.getBoundingClientRect();
-  const scale = Math.min(bounds.width / video.videoWidth, bounds.height / video.videoHeight);
-  const width = video.videoWidth * scale;
-  const height = video.videoHeight * scale;
-  return {
-    left: bounds.left + (bounds.width - width) / 2,
-    top: bounds.top + (bounds.height - height) / 2,
-    width,
-    height,
-  };
-}
-
-function App() {
+function App({ auth = null }) {
   const [activeNav, setActiveNav] = useState('Tổng quan');
-  const [filter, setFilter] = useState('Tất cả sự kiện');
-  const [search, setSearch] = useState('');
-  const [violations, setViolations] = useState([]);
-  const [dashboard, setDashboard] = useState({
-    summary: { vehicles: 0, vehicles_crossed: 0, violations: 0, analysis_runs: 0, cameras_online: 0, cameras_total: 1 },
-  });
-  const [apiState, setApiState] = useState('loading');
+  // Dashboard + sự kiện mới nhất; chỉ tải lại khi dữ liệu backend đổi.
+  const {
+    dashboard, recentEvents: violations, apiState, refreshKey: historyRefreshKey, refresh: refreshHistory,
+  } = useLiveHistory();
+  const [selectedEvent, setSelectedEvent] = useState(null);
   const [aiAvailable, setAiAvailable] = useState(false);
   const [selectedFile, setSelectedFile] = useState(null);
   const [lightRoi, setLightRoi] = useState(null);
@@ -182,6 +44,9 @@ function App() {
   const [directionDrawStage, setDirectionDrawStage] = useState('');
   const [directionZoneName, setDirectionZoneName] = useState('Làn 1');
   const [directionDraft, setDirectionDraft] = useState({ polygon: [], directionStart: null, directionEnd: null });
+  const [laneZones, setLaneZones] = useState([]);
+  const [laneName, setLaneName] = useState('Làn xe máy');
+  const [laneClasses, setLaneClasses] = useState(['motorcycle']);
   const [cameraConfigLoading, setCameraConfigLoading] = useState(false);
   const [cameraConfigSaving, setCameraConfigSaving] = useState(false);
   const [videoLayoutVersion, setVideoLayoutVersion] = useState(0);
@@ -250,7 +115,7 @@ function App() {
 
   useEffect(() => {
     let active = true;
-    fetch('http://127.0.0.1:8000/api/health')
+    apiFetch('/api/health')
       .then((response) => response.ok ? response.json() : Promise.reject())
       .then((data) => {
         if (active) {
@@ -259,14 +124,6 @@ function App() {
         }
       })
       .catch(() => { if (active) setAiAvailable(false); });
-    fetch('http://127.0.0.1:8000/api/dashboard')
-      .then((response) => response.ok ? response.json() : Promise.reject())
-      .then((data) => { if (active) setDashboard(data); })
-      .catch(() => {});
-    fetch('http://127.0.0.1:8000/api/violations')
-      .then((response) => response.ok ? response.json() : Promise.reject())
-      .then((data) => { if (active && Array.isArray(data.items)) { setViolations(data.items); setApiState('online'); } })
-      .catch(() => { if (active) setApiState('offline'); });
     return () => { active = false; };
   }, []);
 
@@ -276,7 +133,7 @@ function App() {
 
   useEffect(() => {
     let active = true;
-    fetch('http://127.0.0.1:8000/api/screen/monitors')
+    apiFetch('/api/screen/monitors')
       .then(async (response) => {
         const data = await response.json();
         if (!response.ok) throw new Error(data.detail || 'Không thể lấy danh sách màn hình.');
@@ -377,7 +234,7 @@ function App() {
     let timer;
     const pollFrame = async () => {
       try {
-        const response = await fetch('http://127.0.0.1:8000/api/camera/frame');
+        const response = await apiFetch('/api/camera/frame');
         if (!response.ok) {
           const error = await response.json();
           throw new Error(error.detail || 'Không thể nhận khung hình từ camera IP.');
@@ -398,7 +255,7 @@ function App() {
         if (active) {
           setNotice(error instanceof Error ? error.message : 'Mất kết nối camera IP.');
           setIpCameraConnected(false);
-          fetch('http://127.0.0.1:8000/api/camera/disconnect', { method: 'POST' }).catch(() => {});
+          apiFetch('/api/camera/disconnect', { method: 'POST' }).catch(() => {});
         }
       }
       if (active) timer = window.setTimeout(pollFrame, 800);
@@ -419,7 +276,7 @@ function App() {
     let timer;
     const pollScreenCapture = async () => {
       try {
-        const statusResponse = await fetch('http://127.0.0.1:8000/api/screen/status');
+        const statusResponse = await apiFetch('/api/screen/status');
         const status = await statusResponse.json();
         if (!statusResponse.ok) throw new Error(status.detail || 'Không thể lấy trạng thái Screen Capture.');
         if (!active) return;
@@ -446,7 +303,7 @@ function App() {
           return;
         }
         if (status.status === 'running' && status.capture_visible !== false) {
-          const frameResponse = await fetch('http://127.0.0.1:8000/api/screen/frame');
+          const frameResponse = await apiFetch('/api/screen/frame');
           if (!frameResponse.ok) {
             const error = await frameResponse.json();
             throw new Error(error.detail || 'Không thể tải khung hình Screen Capture.');
@@ -539,7 +396,7 @@ function App() {
       if (signature === lastSignature) return;
       lastSignature = signature;
       try {
-        const response = await fetch('http://127.0.0.1:8000/api/screen/region', {
+        const response = await apiFetch('/api/screen/region', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
@@ -594,7 +451,7 @@ function App() {
   useEffect(() => {
     if (!screenCaptureActive || !screenCaptureSessionId) return undefined;
     const stopOnPageExit = () => {
-      fetch('http://127.0.0.1:8000/api/screen/stop', {
+      apiFetch('/api/screen/stop', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ session_id: screenCaptureSessionId }),
@@ -611,7 +468,7 @@ function App() {
     let timer;
     const poll = async () => {
       try {
-        const response = await fetch(`http://127.0.0.1:8000/api/analysis/${analysisJobId}`);
+        const response = await apiFetch(`/api/analysis/${analysisJobId}`);
         const job = await response.json();
         if (!response.ok) throw new Error(job.detail || 'Không thể lấy trạng thái phân tích.');
         if (!active) return;
@@ -621,20 +478,7 @@ function App() {
           setAnalysisState('completed');
           setAnalysisJobId('');
           setNotice('YOLO26 đã phân tích xong. Hãy rà soát các sự kiện AI.');
-          Promise.all([
-            fetch('http://127.0.0.1:8000/api/dashboard'),
-            fetch('http://127.0.0.1:8000/api/violations'),
-          ]).then(async ([dashboardResponse, violationsResponse]) => {
-            if (!dashboardResponse.ok || !violationsResponse.ok) throw new Error('Không thể tải thống kê vừa cập nhật.');
-            const [dashboardData, violationsData] = await Promise.all([
-              dashboardResponse.json(),
-              violationsResponse.json(),
-            ]);
-            if (active) {
-              setDashboard(dashboardData);
-              setViolations(violationsData.items || []);
-            }
-          }).catch((error) => {
+          refreshHistory().catch((error) => {
             if (active) setNotice(error instanceof Error ? error.message : 'Không thể cập nhật lịch sử phân tích.');
           });
           return;
@@ -643,6 +487,13 @@ function App() {
           setAnalysisState('failed');
           setAnalysisJobId('');
           setNotice(job.error || 'Phân tích video thất bại.');
+          return;
+        }
+        if (job.status === 'cancelled') {
+          setAnalysisState('idle');
+          setAnalysisJobId('');
+          setAnalysisProgress(0);
+          setNotice('Đã hủy phân tích video.');
           return;
         }
         setAnalysisState(job.status);
@@ -661,10 +512,8 @@ function App() {
   }, [analysisJobId]);
 
   const categories = useMemo(() => {
-    const counts = violations.reduce((result, item) => {
-      result[item.type] = (result[item.type] || 0) + 1;
-      return result;
-    }, {});
+    // Đếm trên toàn bộ dữ liệu (dashboard), không chỉ các sự kiện mới nhất.
+    const counts = dashboard.summary?.events_by_type || {};
     const maximum = Math.max(1, ...Object.values(counts));
     return Object.entries(counts).map(([label, count]) => ({
       label,
@@ -672,14 +521,8 @@ function App() {
       color: eventColors[label] || '#72a88b',
       width: `${Math.max(4, Math.round(count * 100 / maximum))}%`,
     }));
-  }, [violations]);
+  }, [dashboard]);
 
-  const filteredViolations = useMemo(() => violations.filter((item) => {
-    const matchesType = filter === 'Tất cả sự kiện' || item.type === filter;
-    const query = search.trim().toLocaleLowerCase('vi');
-    const matchesSearch = !query || [item.vehicle, item.plate, item.type, item.camera, item.id].some((value) => value.toLocaleLowerCase('vi').includes(query));
-    return matchesType && matchesSearch;
-  }), [filter, search, violations]);
   const summary = dashboard.summary || {};
   const reviewRate = summary.vehicles_crossed
     ? `${(summary.violations * 100 / summary.vehicles_crossed).toLocaleString('vi-VN', { maximumFractionDigits: 1 })}%`
@@ -694,8 +537,13 @@ function App() {
       window.clearInterval(cameraTimerRef.current);
       cameraTimerRef.current = null;
     }
+    const hadWebcamStream = Boolean(cameraStreamRef.current);
     cameraStreamRef.current?.getTracks().forEach((track) => track.stop());
     cameraStreamRef.current = null;
+    if (hadWebcamStream) {
+      // Đóng file ghi webcam để backend chuyển sang H.264 và mở được video sự kiện.
+      apiFetch('/api/camera/webcam/stop', { method: 'POST' }).catch(() => {});
+    }
     cameraBusyRef.current = false;
     setCameraActive(false);
     setCameraStarting(false);
@@ -734,8 +582,8 @@ function App() {
     setScreenSelectionError('');
     setScreenSelectionLoading(true);
     try {
-      const response = await fetch(
-        `http://127.0.0.1:8000/api/screen/snapshot?monitor_index=${screenMonitorIndex}`,
+      const response = await apiFetch(
+        `/api/screen/snapshot?monitor_index=${screenMonitorIndex}`,
         { cache: 'no-store' },
       );
       if (!response.ok) {
@@ -879,7 +727,7 @@ function App() {
     if (ipCameraConnected) await disconnectIpCamera();
     setSelectedFile(null);
     try {
-      const response = await fetch('http://127.0.0.1:8000/api/screen/start', {
+      const response = await apiFetch('/api/screen/start', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -894,6 +742,7 @@ function App() {
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.detail || 'Không thể bắt đầu Screen Capture.');
+      if (!result.session_id) throw new Error('Backend không trả về session_id cho Screen Capture.');
       setScreenCaptureSessionId(result.session_id);
       setScreenCaptureStats({ count: 0, tracks: 0, crossed: 0, violations: 0, fps: 0, status: 'starting' });
       setScreenCaptureEvents([]);
@@ -1005,13 +854,15 @@ function App() {
         });
       }
 
-      socket = new WebSocket('ws://127.0.0.1:8000/api/screen/ws');
+      // Token gửi trong thông điệp start thay vì URL (tránh lộ qua log).
+      socket = new WebSocket(apiWebSocketUrl('/api/screen/ws', ''));
       socket.binaryType = 'blob';
       screenCaptureSocketRef.current = socket;
       screenCaptureStreamRef.current = stream;
       await waitForWebSocketOpen(socket);
       socket.send(JSON.stringify({
         type: 'start',
+        ...(API_TOKEN ? { access_token: API_TOKEN } : {}),
         camera_id: cameraId,
         allowed_direction: allowedDirection,
         line_position: linePosition,
@@ -1020,7 +871,11 @@ function App() {
       }));
       const readyMessage = await waitForScreenCaptureReady(socket);
 
-      setScreenCaptureSessionId(readyMessage.session_id || '');
+      if (!readyMessage.session_id) {
+        releaseBrowserCapture(socket, stream);
+        throw new Error('Backend không trả về session_id cho phiên Region Capture.');
+      }
+      setScreenCaptureSessionId(readyMessage.session_id);
       setScreenCaptureStats({ count: 0, tracks: 0, crossed: 0, violations: 0, fps: 0, status: 'running' });
       setScreenCaptureEvents([]);
       setScreenCaptureTransport('region');
@@ -1154,8 +1009,14 @@ function App() {
   async function stopScreenCapture() {
     const socket = screenCaptureSocketRef.current;
     const stream = screenCaptureStreamRef.current;
+    if (!screenCaptureSessionId) {
+      if (socket || stream) releaseBrowserCapture(socket, stream);
+      setScreenCaptureActive(false);
+      setScreenCaptureTransport(null);
+      return true;
+    }
     try {
-      const response = await fetch('http://127.0.0.1:8000/api/screen/stop', {
+      const response = await apiFetch('/api/screen/stop', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ session_id: screenCaptureSessionId }),
@@ -1206,7 +1067,7 @@ function App() {
     stopCamera();
     setSelectedFile(null);
     try {
-      const response = await fetch('http://127.0.0.1:8000/api/camera/connect', {
+      const response = await apiFetch('/api/camera/connect', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1237,7 +1098,7 @@ function App() {
     setActiveCameraName('');
     setLiveStats(null);
     try {
-      await fetch('http://127.0.0.1:8000/api/camera/disconnect', { method: 'POST' });
+      await apiFetch('/api/camera/disconnect', { method: 'POST' });
     } catch {
       setNotice('Đã ngắt hiển thị. Backend có thể cần khởi động lại để đóng nguồn camera.');
     }
@@ -1271,7 +1132,9 @@ function App() {
         try {
           const video = cameraVideoRef.current;
           const targetWidth = 640;
-          const targetHeight = Math.max(360, Math.round(targetWidth * video.videoHeight / video.videoWidth));
+          // Giữ đúng tỉ lệ khung hình (trước đây ép tối thiểu 360px làm méo ảnh).
+          const aspect = video.videoWidth > 0 ? video.videoHeight / video.videoWidth : 9 / 16;
+          const targetHeight = Math.max(2, Math.round(targetWidth * aspect / 2) * 2);
           canvas.width = targetWidth;
           canvas.height = targetHeight;
           const context = canvas.getContext('2d');
@@ -1282,7 +1145,7 @@ function App() {
           const body = new FormData();
           body.append('frame', blob, 'camera-frame.jpg');
           body.append('camera_id', cameraId);
-          const response = await fetch('http://127.0.0.1:8000/api/camera/analyze', { method: 'POST', body });
+          const response = await apiFetch('/api/camera/analyze', { method: 'POST', body });
           const data = await response.json();
           if (!response.ok) throw new Error(data.detail || 'Không thể phân tích khung hình camera.');
 
@@ -1327,6 +1190,18 @@ function App() {
     } catch (error) {
       stopCamera();
       setNotice(error instanceof Error ? (error.name === 'NotAllowedError' ? 'Bạn đã từ chối quyền truy cập camera.' : error.message) : 'Không thể mở camera.');
+    }
+  }
+
+  async function cancelAnalysis() {
+    if (!analysisJobId) return;
+    try {
+      const response = await apiFetch(`/api/analysis/${analysisJobId}/cancel`, { method: 'POST' });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || 'Không thể hủy phân tích.');
+      setNotice(data.cancelled ? 'Đang hủy phân tích...' : 'Tác vụ đã kết thúc trước khi hủy.');
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Không thể hủy phân tích.');
     }
   }
 
@@ -1407,7 +1282,7 @@ function App() {
       const point = getLightRoiPoint(event);
       if (!point) return;
       event.preventDefault();
-      if (directionDrawStage === 'polygon') {
+      if (directionDrawStage === 'polygon' || directionDrawStage === 'lane-polygon') {
         setDirectionDraft((current) => ({ ...current, polygon: [...current.polygon, [point.x, point.y]] }));
       } else if (directionDrawStage === 'direction-start') {
         setDirectionDraft((current) => ({ ...current, directionStart: [point.x, point.y] }));
@@ -1467,18 +1342,56 @@ function App() {
     setDirectionDraft({ polygon: [], directionStart: null, directionEnd: null });
   }
 
+  function beginLaneZoneDrawing() {
+    if (!analysisPreviewVideoRef.current?.videoWidth) {
+      setNotice('Hãy tải video lên để vẽ vùng làn trực tiếp trên khung hình.');
+      return;
+    }
+    if (!laneClasses.length) {
+      setNotice('Chọn ít nhất một loại xe được phép đi trong làn.');
+      return;
+    }
+    setLightRoiSelecting(false);
+    setLightRoiDraft(null);
+    lightRoiDragRef.current = null;
+    setDirectionDraft({ polygon: [], directionStart: null, directionEnd: null });
+    setDirectionDrawStage('lane-polygon');
+    setNotice('Bấm lần lượt ít nhất 3 điểm trên video để vẽ polygon của làn.');
+  }
+
+  function finishLanePolygon() {
+    if (directionDraft.polygon.length < 3) {
+      setNotice('Vùng làn cần ít nhất 3 điểm.');
+      return;
+    }
+    const lane = {
+      name: laneName.trim() || `Làn ${laneZones.length + 1}`,
+      polygon: directionDraft.polygon,
+      allowed_classes: laneClasses,
+    };
+    setLaneZones((zones) => [...zones, lane]);
+    setDirectionDraft({ polygon: [], directionStart: null, directionEnd: null });
+    setDirectionDrawStage('');
+    setNotice('Đã thêm vùng làn. Lưu cấu hình để áp dụng cho camera này.');
+  }
+
+  function toggleLaneClass(value) {
+    setLaneClasses((current) => (current.includes(value) ? current.filter((item) => item !== value) : [...current, value]));
+  }
+
   async function loadCameraConfig() {
     const normalizedCameraId = cameraId.trim();
-    if (!/^[A-Za-z0-9._:-]{1,128}$/.test(normalizedCameraId)) {
+    if (!CAMERA_ID_PATTERN.test(normalizedCameraId)) {
       setNotice('Mã camera chỉ được chứa chữ, số, dấu chấm, gạch ngang, gạch dưới hoặc hai chấm.');
       return;
     }
     setCameraConfigLoading(true);
     try {
-      const response = await fetch(`http://127.0.0.1:8000/api/camera/config?camera_id=${encodeURIComponent(normalizedCameraId)}`);
+      const response = await apiFetch(`/api/camera/config?camera_id=${encodeURIComponent(normalizedCameraId)}`);
       const result = await response.json();
       if (!response.ok) throw new Error(result.detail || 'Không thể tải cấu hình camera.');
       setDirectionZones(result.direction_zones || []);
+      setLaneZones(result.lane_zones || []);
       const roi = result.light_roi;
       setLightRoi(roi ? { x1: roi[0], y1: roi[1], x2: roi[2], y2: roi[3] } : null);
       setNotice(result.updated_at ? `Đã tải cấu hình camera ${normalizedCameraId}.` : `Camera ${normalizedCameraId} chưa có cấu hình đã lưu.`);
@@ -1491,7 +1404,7 @@ function App() {
 
   async function saveCameraConfig() {
     const normalizedCameraId = cameraId.trim();
-    if (!/^[A-Za-z0-9._:-]{1,128}$/.test(normalizedCameraId)) {
+    if (!CAMERA_ID_PATTERN.test(normalizedCameraId)) {
       setNotice('Mã camera chỉ được chứa chữ, số, dấu chấm, gạch ngang, gạch dưới hoặc hai chấm.');
       return;
     }
@@ -1501,18 +1414,19 @@ function App() {
     }
     setCameraConfigSaving(true);
     try {
-      const response = await fetch('http://127.0.0.1:8000/api/camera/config', {
+      const response = await apiFetch('/api/camera/config', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           camera_id: normalizedCameraId,
           direction_zones: directionZones,
           light_roi: lightRoi ? [lightRoi.x1, lightRoi.y1, lightRoi.x2, lightRoi.y2] : null,
+          lane_zones: laneZones,
         }),
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.detail || 'Không thể lưu cấu hình camera.');
-      setNotice(`Đã lưu ${result.direction_zones.length} ROI cho camera ${normalizedCameraId}.`);
+      setNotice(`Đã lưu ${result.direction_zones.length} ROI chiều và ${(result.lane_zones || []).length} vùng làn cho camera ${normalizedCameraId}.`);
     } catch (error) {
       setNotice(error instanceof Error ? error.message : 'Không thể lưu cấu hình camera.');
     } finally {
@@ -1526,16 +1440,31 @@ function App() {
     const body = new FormData();
     body.append('file', selectedFile.file);
     try {
-      const response = await fetch('http://127.0.0.1:8000/api/videos', { method: 'POST', body });
+      const response = await apiFetch('/api/videos', { method: 'POST', body });
       const result = await response.json();
       if (!response.ok) throw new Error(result.detail || 'Không thể tải video lên máy chủ.');
       setSelectedFile((current) => current ? { ...current, id: result.id } : current);
       setUploadState('uploaded');
-      setNotice(`Đã lưu ${result.filename}. Có thể bắt đầu phân tích YOLO26.`);
+      setNotice(result.duplicate
+        ? `Video này đã có trên máy chủ (${result.filename}); dùng lại bản cũ.`
+        : `Đã lưu ${result.filename}. Có thể bắt đầu phân tích YOLO26.`);
     } catch (error) {
       setUploadState('error');
       setNotice(error instanceof Error ? error.message : 'Không thể kết nối API tải video.');
     }
+  }
+
+  function openLibraryVideo(video) {
+    setSelectedFile({ name: video.filename, id: video.id, url: apiMediaUrl(`/api/videos/${video.id}/file`) });
+    setLightRoi(null);
+    setLightRoiSelecting(false);
+    setLightRoiDraft(null);
+    setUploadState('uploaded');
+    setAnalysisState('idle');
+    setAnalysisJobId('');
+    setAnalysisResult(null);
+    setNotice(`Đã mở ${video.filename} từ thư viện. Có thể chạy phân tích ngay.`);
+    document.getElementById('camera-workspace')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
 
   async function startAnalysis() {
@@ -1544,7 +1473,7 @@ function App() {
     setAnalysisProgress(0);
     setAnalysisResult(null);
     try {
-      const response = await fetch(`http://127.0.0.1:8000/api/videos/${selectedFile.id}/analyze`, {
+      const response = await apiFetch(`/api/videos/${selectedFile.id}/analyze`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1569,7 +1498,7 @@ function App() {
 
   async function exportExcelReport() {
     try {
-      const response = await fetch('http://127.0.0.1:8000/api/reports.xlsx');
+      const response = await apiFetch('/api/reports.xlsx');
       if (!response.ok) {
         const error = await response.json();
         throw new Error(error.detail || 'Không thể tạo báo cáo Excel.');
@@ -1585,6 +1514,70 @@ function App() {
     }
   }
 
+  async function submitGradioStyleAnalysis() {
+    if (!selectedFile) {
+      setNotice('Hãy chọn video giao thông trước khi gửi.');
+      return;
+    }
+    if (analysisState === 'queued' || analysisState === 'running') return;
+
+    setUploadState('uploading');
+    setAnalysisState('queued');
+    setAnalysisProgress(0);
+    setAnalysisResult(null);
+
+    try {
+      let videoId = selectedFile.id;
+      if (!videoId) {
+        const uploadBody = new FormData();
+        uploadBody.append('file', selectedFile.file);
+        const uploadResponse = await apiFetch('/api/videos', {
+          method: 'POST',
+          body: uploadBody,
+        });
+        const uploadResult = await uploadResponse.json();
+        if (!uploadResponse.ok) throw new Error(uploadResult.detail || 'Không thể tải video lên máy chủ.');
+        videoId = uploadResult.id;
+        setSelectedFile((current) => current ? { ...current, id: videoId } : current);
+        setUploadState('uploaded');
+      }
+
+      const response = await apiFetch(`/api/videos/${videoId}/analyze`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          camera_id: cameraId,
+          allowed_direction: allowedDirection,
+          line_position: linePosition,
+          direction_zones: directionZones,
+          light_roi: lightRoi
+            ? [lightRoi.x1, lightRoi.y1, lightRoi.x2, lightRoi.y2]
+            : null,
+        }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.detail || 'Không thể bắt đầu phân tích YOLO.');
+      setAnalysisJobId(result.job_id);
+      setNotice('Đã gửi video vào hàng chờ YOLO26 + ByteTrack.');
+    } catch (error) {
+      setUploadState(selectedFile.id ? 'uploaded' : 'error');
+      setAnalysisState('failed');
+      setNotice(error instanceof Error ? error.message : 'Không thể phân tích video.');
+    }
+  }
+
+  function clearGradioStyleAnalysis() {
+    setSelectedFile(null);
+    setUploadState('idle');
+    setAnalysisState('idle');
+    setAnalysisProgress(0);
+    setAnalysisJobId('');
+    setAnalysisResult(null);
+    setLightRoi(null);
+    setLightRoiDraft(null);
+    setLightRoiSelecting(false);
+  }
+
   return (
     <div className="app-shell">
       <aside className={`sidebar ${menuOpen ? 'sidebar-open' : ''}`}>
@@ -1598,10 +1591,10 @@ function App() {
         </nav>
         <div className="sidebar-divider" />
         <div className="workspace-label">HỆ THỐNG</div>
-        <button className="nav-item" onClick={() => setNotice('Cấu hình camera sẽ khả dụng khi kết nối thiết bị thực.')}><Settings2 size={18} /><span>Cấu hình</span></button>
+        <button className="nav-item" onClick={() => { setActiveNav('Camera'); setMenuOpen(false); document.getElementById('camera')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }}><Settings2 size={18} /><span>Cấu hình</span></button>
         <div className="sidebar-spacer" />
         <div className="sidebar-status"><span className="pulse-dot" /><div><strong>{apiState === 'online' ? 'API đang hoạt động' : 'Chưa kết nối API'}</strong><small>{apiState === 'online' ? (aiAvailable ? 'YOLO26 sẵn sàng' : 'Chưa cài bộ xử lý AI') : 'localhost:8000 không khả dụng'}</small></div><Ellipsis size={18} /></div>
-        <button className="profile"><span className="avatar">AD</span><span><strong>Quản trị viên</strong><small>Điều hành giao thông</small></span><ChevronDown size={16} /></button>
+        <button className="profile" type="button" onClick={() => setNotice('Phiên cục bộ hiện không yêu cầu tài khoản; cấu hình truy cập nằm trong TRAFFIC_API_TOKEN.')}><span className="avatar">AD</span><span><strong>Quản trị viên</strong><small>Điều hành giao thông</small></span><ChevronDown size={16} /></button>
       </aside>
       {menuOpen && <button className="sidebar-backdrop" aria-label="Đóng menu" onClick={() => setMenuOpen(false)} />}
 
@@ -1609,15 +1602,72 @@ function App() {
         <header className="topbar">
           <button className="mobile-menu icon-button" aria-label="Mở menu" onClick={() => setMenuOpen(!menuOpen)}><Menu size={20} /></button>
           <div className="breadcrumbs">Trung tâm điều hành <span>/</span> <strong>{activeNav}</strong></div>
-          <div className="topbar-actions"><div className="system-live"><span className="pulse-dot" />{apiState === 'online' ? 'API ONLINE' : 'API OFFLINE'}</div><button className="icon-button help-button" aria-label="Trợ giúp" onClick={() => setNotice('Thống kê và danh sách sự kiện chỉ lấy từ các video đã phân tích. Mọi ứng viên AI cần được con người xác minh.')}><CircleHelp size={18} /></button><div className="top-date"><Clock3 size={15} /> {new Intl.DateTimeFormat('vi-VN', { dateStyle: 'medium' }).format(new Date())}</div></div>
+          <div className="topbar-actions"><div className="system-live"><span className="pulse-dot" />{apiState === 'online' ? 'API ONLINE' : 'API OFFLINE'}</div><button className="icon-button help-button" aria-label="Trợ giúp" onClick={() => setNotice('Thống kê và danh sách sự kiện chỉ lấy từ các video đã phân tích. Mọi ứng viên AI cần được con người xác minh.')}><CircleHelp size={18} /></button><div className="top-date"><Clock3 size={15} /> {new Intl.DateTimeFormat('vi-VN', { dateStyle: 'medium' }).format(new Date())}</div>{auth?.onLogout && <button type="button" className="camera-live-button logout-button" onClick={auth.onLogout} title={`Đăng xuất ${auth.username}`}>Đăng xuất</button>}</div>
         </header>
 
         <div className="page-wrap">
           <section className="page-heading">
-            <div><div className="eyebrow"><span /> GIÁM SÁT GIAO THÔNG THÔNG MINH</div><h1>{activeNav === 'Camera' ? 'Giám sát camera trực tiếp' : activeNav === 'Vi phạm' ? 'Sự kiện cần rà soát' : activeNav === 'Thống kê' ? 'Thống kê vận hành' : 'Tổng quan vận hành'}</h1><p>{activeNav === 'Camera' ? 'Theo dõi nguồn live, YOLO26 và trạng thái ByteTrack theo thời gian thực.' : 'Theo dõi lưu lượng và sự kiện giao thông tại các nút camera.'}</p></div>
+            <div><div className="eyebrow"><span /> GIÁM SÁT GIAO THÔNG THÔNG MINH</div><h1>{activeNav === 'Phân tích video' ? 'TrafficMind · Phân tích video' : activeNav === 'Camera' ? 'Giám sát camera trực tiếp' : activeNav === 'Vi phạm' ? 'Sự kiện cần rà soát' : activeNav === 'Thống kê' ? 'Thống kê vận hành' : 'Tổng quan vận hành'}</h1><p>{activeNav === 'Phân tích video' ? 'Tải video giao thông, chạy YOLO26 và xem kết quả phân tích.' : activeNav === 'Camera' ? 'Theo dõi nguồn live, YOLO26 và trạng thái ByteTrack theo thời gian thực.' : 'Theo dõi lưu lượng và sự kiện giao thông tại các nút camera.'}</p></div>
             <div className="heading-actions"><button className="button button-secondary" onClick={exportExcelReport}><Download size={16} /> Xuất Excel</button><button className="button button-primary" onClick={() => inputRef.current?.click()}><Upload size={16} /> Tải video lên</button><input ref={inputRef} type="file" accept="video/*" hidden onChange={chooseVideo} /></div>
           </section>
 
+          {activeNav === 'Phân tích video' ? (
+            <section className="dashboard-video-analysis" aria-label="Phân tích video giao thông">
+              <div className="dashboard-analysis-grid">
+                <div className="dashboard-analysis-left">
+                  <article className="gradio-panel gradio-source-panel">
+                    <div className="gradio-panel-label">Video giao thông</div>
+                    {selectedFile ? (
+                      <video ref={analysisPreviewVideoRef} className="gradio-video" src={analysisResult ? apiMediaUrl(analysisResult.annotated_video_url) : selectedFile.url} controls aria-label={`Video giao thông ${selectedFile.name}`} />
+                    ) : (
+                      <button className="gradio-dropzone" type="button" onClick={() => inputRef.current?.click()}>
+                        <span className="gradio-upload-icon"><Upload size={31} strokeWidth={1.7} /></span>
+                        <strong>Drop Video Here</strong>
+                        <span>- or -</span>
+                        <span className="gradio-upload-link">Click to Upload</span>
+                      </button>
+                    )}
+                    {selectedFile && <button className="gradio-upload-toolbar" type="button" onClick={() => inputRef.current?.click()} aria-label="Tải video khác"><Upload size={14} /></button>}
+                  </article>
+                  <article className="gradio-panel gradio-controls-panel">
+                    <label className="gradio-field"><span>Hướng hợp lệ</span>
+                      <select value={allowedDirection} onChange={(event) => setAllowedDirection(event.target.value)} disabled={analysisState === 'queued' || analysisState === 'running'}>
+                        <option value="down">down</option><option value="up">up</option><option value="left">left</option><option value="right">right</option>
+                      </select>
+                    </label>
+                    <label className="gradio-field gradio-range-field">
+                      <div className="gradio-range-heading"><span>Vị trí vạch</span><div>
+                        <input aria-label="Vị trí vạch phần trăm" type="number" min="10" max="90" value={Math.round(linePosition * 100)} onChange={(event) => setLinePosition(Math.min(0.9, Math.max(0.1, Number(event.target.value) / 100)))} disabled={analysisState === 'queued' || analysisState === 'running'} />
+                        <button type="button" aria-label="Làm mới vị trí vạch" onClick={() => setLinePosition(0.6)}><RotateCcw size={14} /></button>
+                      </div></div>
+                      <input className="gradio-range" type="range" min="0.1" max="0.9" step="0.01" value={linePosition} onChange={(event) => setLinePosition(Number(event.target.value))} disabled={analysisState === 'queued' || analysisState === 'running'} />
+                      <div className="gradio-range-limits"><span>0.1</span><span>0.9</span></div>
+                    </label>
+                    <div className="gradio-actions">
+                      <button type="button" className="gradio-button gradio-button-clear" onClick={clearGradioStyleAnalysis}>Clear</button>
+                      <button type="button" className="gradio-button gradio-button-submit" onClick={submitGradioStyleAnalysis} disabled={!aiAvailable || !selectedFile || analysisState === 'queued' || analysisState === 'running'}>
+                        {analysisState === 'queued' || analysisState === 'running' ? `Đang xử lý ${analysisProgress}%` : 'Submit'}
+                      </button>
+                    </div>
+                  </article>
+                </div>
+                <div className="dashboard-analysis-right">
+                  <article className="gradio-panel gradio-output-panel">
+                    <div className="gradio-panel-label">Video đã xử lý</div>
+                    {analysisResult?.annotated_video_url ? <video className="gradio-video" src={apiMediaUrl(analysisResult.annotated_video_url)} controls aria-label="Video đã phân tích" /> : <div className="gradio-output-placeholder"><span className="gradio-empty-icon"><FileVideo2 size={24} strokeWidth={1.5} /></span></div>}
+                  </article>
+                  <article className="gradio-panel gradio-result-panel">
+                    <div className="gradio-panel-label">Kết quả phân tích</div>
+                    {analysisResult
+                      ? <pre className="gradio-json">{JSON.stringify(analysisResult, null, 2)}</pre>
+                      : <div className="gradio-output-placeholder gradio-code-placeholder"><span className="gradio-empty-icon gradio-code-icon"><span>&lt;/&gt;</span></span></div>}
+                  </article>
+                  <button type="button" className="gradio-flag-button" onClick={() => setNotice(analysisResult ? 'Đã đánh dấu kết quả để rà soát.' : 'Chưa có kết quả để đánh dấu.')}>{analysisResult ? 'Flagged' : 'Flag'}</button>
+                </div>
+              </div>
+            </section>
+          ) : (
+            <>
           <div className="demo-notice"><span className="notice-mark"><AlertTriangle size={16} /></span><span><strong>Kết quả AI cần được xác minh</strong> · Thống kê bên dưới là tổng hợp từ video đã phân tích, không phải kết luận pháp lý. Tính năng cần model/vùng cấu hình sẽ không phát sinh kết quả nếu chưa được cấu hình.</span><button aria-label="Thông tin kết quả AI" onClick={() => setNotice('Sự kiện AI là ứng viên để con người rà soát; độ chính xác phụ thuộc camera, model và cấu hình vùng.')}><CircleHelp size={16} /></button></div>
 
           <section className="metrics-grid" aria-label="Chỉ số giao thông">
@@ -1636,9 +1686,9 @@ function App() {
 
             <article className="panel category-panel">
               <div className="panel-heading"><div><h2>Phân loại sự kiện</h2><p>Từ các kết quả AI đã lưu</p></div><button className="icon-button small-icon" aria-label="Thông tin sự kiện" onClick={() => setNotice('Phân loại lấy từ kết quả phân tích thực tế. Biển số nhận diện là sự kiện thông tin, không phải vi phạm.') }><Ellipsis size={19} /></button></div>
-              <div className="category-total"><strong>{violations.length.toLocaleString('vi-VN')}</strong><span>sự kiện</span></div>
+              <div className="category-total"><strong>{Number(summary.violations || 0).toLocaleString('vi-VN')}</strong><span>sự kiện</span></div>
               <div className="category-list">{categories.length ? categories.map((item) => <div className="category-row" key={item.label}><div className="category-label"><span className="category-dot" style={{ backgroundColor: item.color }} />{item.label}<strong>{item.count}</strong></div><div className="bar-track"><span style={{ width: item.width, backgroundColor: item.color }} /></div></div>) : <div className="category-empty">Chưa có sự kiện để phân loại</div>}</div>
-              <button className="text-link" onClick={() => { setActiveNav('Vi phạm'); setFilter('Tất cả sự kiện'); }}>Xem tất cả sự kiện <ArrowUpRight size={14} /></button>
+              <button className="text-link" onClick={() => { setActiveNav('Vi phạm'); document.getElementById('event-history')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }}>Xem tất cả sự kiện <ArrowUpRight size={14} /></button>
             </article>
           </section>
 
@@ -1678,7 +1728,14 @@ function App() {
                   {directionDrawStage && <button type="button" className="camera-live-button" onClick={cancelDirectionZoneDrawing}>Hủy vẽ</button>}
                 </div>
                 {directionZones.length > 0 && <div className="direction-zone-list">{directionZones.map((zone) => <div className="direction-zone-item" key={zone.id}><span><i />{zone.name} · vector đã cấu hình</span><button type="button" aria-label={`Xóa ROI ${zone.name}`} onClick={() => setDirectionZones((zones) => zones.filter((item) => item.id !== zone.id))}><Trash2 size={12} /></button></div>)}</div>}
-                <div className="direction-config-help">{directionDrawStage === 'polygon' ? 'Bấm các đỉnh polygon trên video, ít nhất 3 điểm; tránh bao gồm khu vực giao lộ/quay đầu.' : directionDrawStage === 'direction-start' ? 'Bấm điểm bắt đầu của mũi tên, sau đó chọn điểm kết thúc theo chiều lưu thông hợp lệ.' : directionDrawStage === 'direction-end' ? 'Bấm điểm kết thúc theo hướng xe được phép đi.' : 'ROI và vector được lưu theo mã camera; vùng giao lộ hoặc quay đầu nên được loại khỏi ROI để tránh cảnh báo nhầm.'}</div>
+                <div className="direction-config-row">
+                  <label>Tên làn<input aria-label="Tên vùng làn" value={laneName} onChange={(event) => setLaneName(event.target.value)} maxLength={80} /></label>
+                  <span className="lane-class-options" role="group" aria-label="Loại xe được phép trong làn">{LANE_CLASS_OPTIONS.map((option) => <label key={option.value}><input type="checkbox" checked={laneClasses.includes(option.value)} onChange={() => toggleLaneClass(option.value)} disabled={Boolean(directionDrawStage)} />{option.label}</label>)}</span>
+                  <button type="button" className="camera-live-button direction-draw-button" onClick={beginLaneZoneDrawing} disabled={Boolean(directionDrawStage)}><PencilLine size={12} />Vẽ vùng làn</button>
+                  {directionDrawStage === 'lane-polygon' && <button type="button" className="camera-live-button" onClick={finishLanePolygon}>Hoàn tất vùng làn</button>}
+                </div>
+                {laneZones.length > 0 && <div className="direction-zone-list">{laneZones.map((zone, index) => <div className="direction-zone-item lane-zone-item" key={`lane-${index}-${zone.name}`}><span><i />{zone.name} · chỉ {zone.allowed_classes.map((value) => LANE_CLASS_OPTIONS.find((option) => option.value === value)?.label || value).join(', ')}</span><button type="button" aria-label={`Xóa vùng làn ${zone.name}`} onClick={() => setLaneZones((zones) => zones.filter((_, itemIndex) => itemIndex !== index))}><Trash2 size={12} /></button></div>)}</div>}
+                <div className="direction-config-help">{directionDrawStage === 'lane-polygon' ? 'Bấm các đỉnh của vùng làn trên video (ít nhất 3 điểm), rồi bấm Hoàn tất vùng làn. Xe không thuộc loại được chọn đi vào làn sẽ bị ghi nhận "Đi sai làn".' : directionDrawStage === 'polygon' ? 'Bấm các đỉnh polygon trên video, ít nhất 3 điểm; tránh bao gồm khu vực giao lộ/quay đầu.' : directionDrawStage === 'direction-start' ? 'Bấm điểm bắt đầu của mũi tên, sau đó chọn điểm kết thúc theo chiều lưu thông hợp lệ.' : directionDrawStage === 'direction-end' ? 'Bấm điểm kết thúc theo hướng xe được phép đi.' : 'ROI và vector được lưu theo mã camera; vùng giao lộ hoặc quay đầu nên được loại khỏi ROI để tránh cảnh báo nhầm.'}</div>
               </div>
               <div className="camera-stage-grid">
               <div className="camera-stage source-stage">
@@ -1687,7 +1744,7 @@ function App() {
                 {embeddedCamera ? <><iframe ref={youtubePlayerRef} className="public-camera-player" src={embeddedCamera.url} title={embeddedCamera.name} allow="autoplay; encrypted-media; picture-in-picture; web-share" referrerPolicy="strict-origin-when-cross-origin" allowFullScreen /><div className="video-mode-badge">PLAYER NHÚNG · 0511.VN · YOUTUBE</div></> : screenCaptureActive ? <><img className="ip-camera-frame" src={screenCaptureFrameUrl || undefined} alt="Khung hình màn hình đã được YOLO và ByteTrack phân tích" /><div className="video-mode-badge"><Activity size={13} /> YOLO26 · SCREEN CAPTURE · {screenCaptureStats?.count || 0} XE · {screenCaptureStats?.fps || 0} FPS · {screenCaptureStats?.violations || 0} SỰ KIỆN</div></> : ipCameraConnected ? <><img className="ip-camera-frame" src={ipCameraFrameUrl || undefined} alt="Khung hình camera IP trực tiếp đã gắn nhãn nhận diện" /><div className="video-mode-badge"><Activity size={13} /> YOLO26 · CAMERA IP {liveStats ? `· ${liveStats.count} phương tiện` : ''}</div></> : cameraActive ? <><video ref={cameraVideoRef} className="camera-live-video" autoPlay muted playsInline aria-label="Luồng camera trực tiếp" /><canvas ref={cameraCanvasRef} className="camera-live-overlay" /><div className="video-mode-badge"><Activity size={13} /> YOLO26 · WEBCAM {liveStats ? `· ${liveStats.count} phương tiện` : ''}</div></> : selectedFile ? <><video
                   ref={analysisPreviewVideoRef}
                   className={`video-preview ${lightRoiSelecting || directionDrawStage ? 'video-roi-selecting' : ''}`}
-                  src={analysisResult ? `http://127.0.0.1:8000${analysisResult.annotated_video_url}` : selectedFile.url}
+                  src={analysisResult ? apiMediaUrl(analysisResult.annotated_video_url) : selectedFile.url}
                   controls={!lightRoiSelecting && !directionDrawStage}
                   aria-label={`${analysisResult ? 'Video đã phân tích' : 'Xem trước video'} ${selectedFile.name}`}
                   onLoadedMetadata={() => setVideoLayoutVersion((version) => version + 1)}
@@ -1717,7 +1774,7 @@ function App() {
                       height: `${(roi.y2 - roi.y1) * content.height}px`,
                     };
                   })()}
-                />}{(directionZones.length > 0 || directionDraft.polygon.length > 0 || directionDraft.directionStart) && <svg
+                />}{(directionZones.length > 0 || laneZones.length > 0 || directionDraft.polygon.length > 0 || directionDraft.directionStart) && <svg
                   className="direction-overlay"
                   viewBox="0 0 1000 1000"
                   preserveAspectRatio="none"
@@ -1737,6 +1794,10 @@ function App() {
                   aria-hidden="true"
                 >
                   <defs><marker id="direction-arrow" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0,0 L0,6 L7,3 z" /></marker></defs>
+                  {laneZones.map((zone, index) => <g className="lane-zone-shape" key={`lane-shape-${index}`}>
+                    <polygon points={zone.polygon.map(([x, y]) => `${x * 1000},${y * 1000}`).join(' ')} />
+                    <text x={zone.polygon[0][0] * 1000} y={zone.polygon[0][1] * 1000}>{zone.name}</text>
+                  </g>)}
                   {directionZones.map((zone) => <g className="direction-zone-shape" key={zone.id}>
                     <polygon points={zone.polygon.map(([x, y]) => `${x * 1000},${y * 1000}`).join(' ')} />
                     <line x1={zone.direction_start[0] * 1000} y1={zone.direction_start[1] * 1000} x2={zone.direction_end[0] * 1000} y2={zone.direction_end[1] * 1000} markerEnd="url(#direction-arrow)" />
@@ -1750,7 +1811,15 @@ function App() {
                     <circle cx={directionDraft.directionStart[0] * 1000} cy={directionDraft.directionStart[1] * 1000} r="9" />
                     {directionDraft.directionEnd && <line x1={directionDraft.directionStart[0] * 1000} y1={directionDraft.directionStart[1] * 1000} x2={directionDraft.directionEnd[0] * 1000} y2={directionDraft.directionEnd[1] * 1000} markerEnd="url(#direction-arrow)" />}
                   </g>}
-                </svg>}</> : <><img src="https://images.unsplash.com/photo-1449824913935-59a10b8d2000?auto=format&fit=crop&w=1200&q=85" alt="Giao lộ đô thị nhìn từ trên cao, hình minh họa camera" /><div className="camera-overlay"><span><span className="live-dot" /> CHƯA KẾT NỐI</span><span>CAMERA THỰC</span></div><div className="camera-caption"><span><Camera size={14} /> Nhập URL RTSP hoặc kết nối webcam</span><span>Dữ liệu lấy từ thiết bị</span></div></>}
+                </svg>}</> : <>
+                  <div className="camera-empty-state">
+                    <div className="camera-empty-icon"><Camera size={30} /></div>
+                    <strong>Chưa có nguồn camera</strong>
+                    <span>Kết nối webcam, RTSP hoặc chọn Screen Capture để bắt đầu giám sát</span>
+                  </div>
+                  <div className="camera-overlay"><span><span className="live-dot" /> CHƯA KẾT NỐI</span><span>CAMERA THỰC</span></div>
+                  <div className="camera-caption"><span><Camera size={14} /> Chưa có luồng dữ liệu</span><span>Chỉ hiển thị dữ liệu thật</span></div>
+                </>}
               </div>
               </div>
               <video ref={screenCaptureVideoRef} className="screen-capture-source" muted playsInline aria-hidden="true" tabIndex={-1} />
@@ -1769,26 +1838,51 @@ function App() {
                 </div>
                 {lightRoiSelecting && <div className="video-roi-help">Kéo chuột khoanh sát bóng đèn tín hiệu trong khung video, sau đó tải lên và chạy phân tích lại.</div>}
                 {!lightRoi && !lightRoiSelecting && <div className="video-roi-help">Chưa chọn vùng đèn. Nếu cần kiểm tra vượt đèn đỏ, hãy khoanh bóng đèn trên video trước khi chạy phân tích.</div>}
-                {analysisState === 'queued' || analysisState === 'running' ? <div className="analysis-progress"><span>{analysisState === 'queued' ? 'Đang chờ xử lý' : 'YOLO26 + ByteTrack đang phân tích'}</span><progress max="100" value={analysisProgress} /></div> : null}
-                {analysisResult && <div className="analysis-results"><div className="analysis-result-heading"><strong>{analysisResult.result.vehicles_crossed} xe qua vạch</strong><span>{analysisResult.result.vehicles_detected} track · {analysisResult.result.processing_fps} FPS</span><span className="review-tag">{analysisResult.result.violation_candidates.length} cần rà soát</span></div>{analysisResult.result.violation_candidates.slice(0, 3).map((event) => <div className="candidate-row" key={`${event.track_id}-${event.frame}`}>{event.type} · {event.vehicle} #{event.track_id}{event.plate ? ` · ${event.plate}` : ''} · {event.time_seconds}s</div>)}{analysisResult.result.feature_status?.red_light === 'requires_roi' && <div className="video-roi-help">Kết quả này chưa kiểm tra đèn đỏ vì chưa cấu hình vùng đèn.</div>}{analysisResult.result.feature_status?.wrong_way === 'requires_roi' && <div className="video-roi-help">Chưa kiểm tra đi ngược chiều: hãy vẽ và lưu ít nhất một ROI có vector hướng cho camera.</div>}{analysisResult.result.direction_review_tracks?.length > 0 && <div className="video-roi-help">{analysisResult.result.direction_review_tracks.length} track có chuyển động không rõ hướng; đã giữ trạng thái cần rà soát, không tính là vi phạm.</div>}<a href={`http://127.0.0.1:8000${analysisResult.annotated_video_url}`} target="_blank" rel="noreferrer">Mở video kết quả <ArrowUpRight size={13} /></a></div>}
+                {analysisState === 'queued' || analysisState === 'running' ? <div className="analysis-progress"><span>{analysisState === 'queued' ? 'Đang chờ xử lý' : 'YOLO26 + ByteTrack đang phân tích'}</span><progress max="100" value={analysisProgress} />{analysisJobId && <button type="button" className="upload-video-button" onClick={cancelAnalysis}>Hủy</button>}</div> : null}
+                {analysisResult && <div className="analysis-results"><div className="analysis-result-heading"><strong>{analysisResult.result.vehicles_crossed} xe qua vạch</strong><span>{analysisResult.result.vehicles_detected} track · {analysisResult.result.processing_fps} FPS</span><span className="review-tag">{analysisResult.result.violation_candidates.length} cần rà soát</span></div>{analysisResult.result.violation_candidates.slice(0, 3).map((event) => <div className="candidate-row" key={`${event.track_id}-${event.frame}`}>{event.type} · {event.vehicle} #{event.track_id}{event.plate ? ` · ${event.plate}` : ''} · {event.time_seconds}s</div>)}{analysisResult.result.feature_status?.red_light === 'requires_roi' && <div className="video-roi-help">Kết quả này chưa kiểm tra đèn đỏ vì chưa cấu hình vùng đèn.</div>}{analysisResult.result.feature_status?.wrong_way === 'requires_roi' && <div className="video-roi-help">Chưa kiểm tra đi ngược chiều: hãy vẽ và lưu ít nhất một ROI có vector hướng cho camera.</div>}{analysisResult.result.direction_review_tracks?.length > 0 && <div className="video-roi-help">{analysisResult.result.direction_review_tracks.length} track có chuyển động không rõ hướng; đã giữ trạng thái cần rà soát, không tính là vi phạm.</div>}<a href={apiMediaUrl(analysisResult.annotated_video_url)} target="_blank" rel="noreferrer">Mở video kết quả <ArrowUpRight size={13} /></a></div>}
               </div>}
             </article>
 
             <article className="panel activity-panel">
-              <div className="panel-heading"><div><h2>Sự kiện gần đây</h2><p>{violations.length ? `${violations.length} sự kiện từ video đã phân tích` : 'Chưa có sự kiện'}</p></div><button className="icon-button small-icon" aria-label="Thông tin sự kiện" onClick={() => setNotice('Danh sách chỉ bao gồm sự kiện được ghi nhận trong kết quả xử lý video.') }><Ellipsis size={19} /></button></div>
-              <div className="activity-list">{violations.length ? violations.slice(0, 4).map((item) => <div className="activity-item" key={item.id}><span className={`activity-icon ${item.color}`}><AlertTriangle size={15} /></span><div className="activity-copy"><strong>{item.type}</strong><span>{item.vehicle} · {item.camera}</span></div><time>{item.time}</time></div>) : <div className="activity-empty"><ShieldCheck size={20} /><span>Chưa có sự kiện mới</span><small>Tải video lên để bắt đầu phân tích.</small></div>}</div>
+              <div className="panel-heading"><div><h2>Sự kiện gần đây</h2><p>{violations.length ? `${Number(summary.violations || 0).toLocaleString('vi-VN')} sự kiện đã lưu` : 'Chưa có sự kiện'}</p></div><button className="icon-button small-icon" aria-label="Thông tin sự kiện" onClick={() => setNotice('Sự kiện live và video phân tích đều được lưu để con người rà soát.') }><Ellipsis size={19} /></button></div>
+              <div className="activity-list">{violations.length ? violations.slice(0, 4).map((item) => <div className="activity-item" key={item.id}><span className={`activity-icon ${item.color}`}><AlertTriangle size={15} /></span><div className="activity-copy"><strong>{item.type}</strong><span>{item.vehicle} · {item.camera}</span></div><time>{item.time}</time></div>) : <div className="activity-empty"><ShieldCheck size={20} /><span>Chưa có sự kiện mới</span><small>Chạy camera live hoặc tải video để bắt đầu phân tích.</small></div>}</div>
               <button className="text-link" onClick={() => setActiveNav('Vi phạm')}>Mở lịch sử vi phạm <ArrowUpRight size={14} /></button>
             </article>
           </section>
+            </>
+          )}
 
-          <section className="panel violations-panel" id="event-history">
-            <div className="table-heading"><div><h2>Lịch sử sự kiện</h2><p>Sự kiện đã lưu từ video phân tích</p></div><div className="table-tools"><label className="search-box"><Search size={16} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Tìm biển số, camera..." aria-label="Tìm kiếm sự kiện" />{search && <button aria-label="Xóa tìm kiếm" onClick={() => setSearch('')}><X size={14} /></button>}</label><label className="filter-box"><Filter size={15} /><select value={filter} onChange={(event) => setFilter(event.target.value)} aria-label="Lọc loại sự kiện"><option>Tất cả sự kiện</option>{categories.map((item) => <option key={item.label}>{item.label}</option>)}</select><SlidersHorizontal size={14} /></label></div></div>
-            <div className="table-scroll"><table><thead><tr><th>MÃ SỰ KIỆN</th><th>PHƯƠNG TIỆN</th><th>BIỂN SỐ</th><th>LOẠI SỰ KIỆN</th><th>VIDEO</th><th>THỜI GIAN</th><th></th></tr></thead><tbody>{filteredViolations.map((item) => <tr key={item.id}><td className="event-id">{item.id}</td><td><span className="vehicle-cell"><span className={`vehicle-mark ${item.color}`}><TrafficCone size={14} /></span>{item.vehicle}</span></td><td className="plate-cell">{item.plate}</td><td><span className={`violation-pill ${item.color}`}><span />{item.type}</span></td><td className="camera-cell">{item.camera}</td><td className="time-cell">{item.time}</td><td><button className="row-more" aria-label={`Chi tiết ${item.id}`} onClick={() => setNotice(`${item.id}: ${item.type} · ${item.camera} · ${item.time}. Cần rà soát trước khi sử dụng.`)}><Ellipsis size={18} /></button></td></tr>)}</tbody></table>{filteredViolations.length === 0 && <div className="empty-state"><ShieldCheck size={22} />Chưa có sự kiện phù hợp.</div>}</div>
-            <div className="table-footer"><span>Hiển thị <strong>{filteredViolations.length}</strong> trên {violations.length} sự kiện đã lưu</span><button onClick={exportExcelReport}><Download size={14} /> Tải Excel</button></div>
-          </section>
+          {activeNav !== 'Phân tích video' && (
+          <>
+          <VideoLibraryPanel
+            refreshKey={historyRefreshKey}
+            busyVideoId={analysisState === 'queued' || analysisState === 'running' ? selectedFile?.id : null}
+            onSelect={openLibraryVideo}
+            onNotice={setNotice}
+            onDeleted={(videoId) => {
+              if (selectedFile?.id === videoId) {
+                setSelectedFile(null);
+                setUploadState('idle');
+                setAnalysisResult(null);
+              }
+              refreshHistory().catch(() => {});
+            }}
+          />
+          <EventHistoryPanel
+            refreshKey={historyRefreshKey}
+            eventTypes={Object.keys(summary.events_by_type || {})}
+            reviewSummary={summary.review}
+            onOpenVideo={setSelectedEvent}
+            onExportExcel={exportExcelReport}
+            onNotice={setNotice}
+            onReviewed={() => { refreshHistory().catch(() => {}); }}
+          />
           <footer className="page-footer"><span>TrafficMind · Dữ liệu cục bộ từ video phân tích</span><span>{aiAvailable ? 'YOLO26 + ByteTrack sẵn sàng' : 'YOLO chưa khả dụng'} <span className="footer-dot" /></span></footer>
+          </>
+          )}
         </div>
       </main>
+      {selectedEvent && <EventVideoModal key={selectedEvent.event_id} event={selectedEvent} onClose={() => setSelectedEvent(null)} />}
       {screenSelectionOpen && <div className="screen-selection-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) closeScreenSelection(); }}>
         <section className="screen-selection-dialog" role="dialog" aria-modal="true" aria-labelledby="screen-selection-title">
           <div className="screen-selection-heading">

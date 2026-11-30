@@ -1,0 +1,7 @@
+unit: ai-engine
+commit: false
+candidate_splits:
+  - id: "backend/analysis.py:359"
+    drivers: [concern_split, reuse_split]
+    rationale: "The analyzer combines model loading, frame tracking, event logic, optional OCR and output encoding; design may separate orchestration from rule-specific components."
+    source_slice: {file: backend/analysis.py, lines: [359, 735]}
